@@ -12,13 +12,23 @@ class CrossRenderer {
     const timeScale = chart.timeScale()
     // 봉 간격에 맞춰 크기 조절 — 축소해도 이웃 봉을 덮지 않게.
     const half = Math.max(3, Math.min(6, timeScale.options().barSpacing * 0.3))
+    // 같은 봉에서 매수·매도 X가 겹치면(같은 가격대) 매수는 왼쪽, 매도는 오른쪽으로 비켜 둘 다 보이게.
+    // (2026-11-27 261780: 3차 매수 4,400 직후 손절 4,400 — 파란 X가 빨간 X를 덮었다)
+    const placed = []
+    for (const point of points) {
+      const x = timeScale.timeToCoordinate(point.time)
+      const y = series.priceToCoordinate(point.price)
+      if (x !== null && y !== null) placed.push({ point, x, y })
+    }
+    const overlaps = (a) => placed.some((b) => b.point.time === a.point.time
+      && b.point.side !== a.point.side && Math.abs(b.y - a.y) < half * 2)
     target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
       ctx.save()
       ctx.lineCap = 'round'
-      for (const point of points) {
-        const x = timeScale.timeToCoordinate(point.time)
-        const y = series.priceToCoordinate(point.price)
-        if (x === null || y === null) continue
+      for (const item of placed) {
+        const { point, y } = item
+        const shift = overlaps(item) ? (point.side === 'buy' ? -half : half) : 0
+        const x = item.x + shift
         const cx = x * hr, cy = y * vr, dx = half * hr, dy = half * vr
         ctx.beginPath()
         ctx.moveTo(cx - dx, cy - dy); ctx.lineTo(cx + dx, cy + dy)
