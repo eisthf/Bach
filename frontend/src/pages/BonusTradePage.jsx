@@ -3,7 +3,7 @@
 // 수동 매매 목록(origin "bonus")에 카드로 올리고 매수 작업을 돌린다(backend/app/bonus_issue.py).
 // 사지 않는 공시(유무상 제외·이미 재개·시가 상한 초과 등)도 '수동' 카드로 올린다.
 //   계좌별 설정: 자동 매수 켜기(기본 꺼짐) · 금액(기본 100만 원) · 주문 방식(기본 예상 체결가) ·
-//                익절 +20%(전량 / 절반 후 트레일링) · 손절 −15% · 장전 공시 시가 상한 +10% · 재개가 건너뛰기 · 유무상 포함
+//                익절 +10% 절반 → 나머지 +20% 전량(또는 전량·트레일링) · 손절 −15% · 장전 공시 시가 상한 +10% · 재개가 건너뛰기 · 유무상 포함
 //   종목 카드: 상태(매수 대기 / 자동 감시 / 수동 / 갭상승 대기), 권리락 일정, 일봉(공시·권리락 표시) + 1시간봉.
 //     [수동으로]는 언제든 — 수동에서 [갭상승 모드]를 켤 수 있다. 화면을 떠나는 건 [수동 매매 화면으로]·
 //     [구간 매매로](보유 0)·✕(보유 0) 세 가지뿐이다. 손절·익절은 평단 대비 % 또는 차트에 그은 선으로 바꾼다.
@@ -244,12 +244,19 @@ function BonusSettingsForm({ account, state }) {
           <input type="number" min="0.1" step="0.5" value={draft.take_profit_pct}
             onChange={(e) => set({ take_profit_pct: e.target.value })} />
         </label>
-        <label className="checkfield" title="익절 기준에서 절반을 팔고, 나머지는 고점 대비 −t% 또는 익절 기준가 되밀림에 판다">
+        <label className="checkfield" title="익절 기준에서 절반을 팔고, 나머지는 '나머지 익절'에서 전량 판다(그 전엔 손절도 계속 본다)">
           <input type="checkbox" checked={!!draft.take_profit_partial}
             onChange={(e) => set({ take_profit_partial: e.target.checked })} />
-          절반 익절 후 트레일링
+          절반 익절
         </label>
         {draft.take_profit_partial && (
+          <label title="절반 익절 뒤 남은 수량을 평단 +이 % 이상에서 전량 판다. 0이면 고점 대비 트레일링">
+            나머지 익절 평단 +%
+            <input type="number" min="0" step="0.5" value={draft.take_profit_final_pct}
+              onChange={(e) => set({ take_profit_final_pct: e.target.value })} />
+          </label>
+        )}
+        {draft.take_profit_partial && !(Number(draft.take_profit_final_pct) > 0) && (
           <label>트레일링 고점 −%
             <input type="number" min="0.5" step="0.5" value={draft.trail_pct}
               onChange={(e) => set({ trail_pct: e.target.value })} />

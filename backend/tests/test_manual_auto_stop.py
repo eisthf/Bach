@@ -189,3 +189,50 @@ async def test_partial_stage_persists(mock_hub, tmp_path):
     await run(hub, it, 11_000)
     saved = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))["items"][0]
     assert (saved["tp_stage"], saved["tp_level"], saved["take_profit"]["partial"]) == (1, 11_000.0, True)
+
+
+FINAL_TP = {"enabled": True, "mode": "pct", "pct": 10, "partial": True, "final_pct": 20}
+STOP15 = {"enabled": True, "mode": "pct", "pct": 15}
+
+
+async def test_partial_then_final_target_sells_rest(mock_hub):
+    """무상증자 기본: +10% 절반 → 나머지는 +20%에서 전량(트레일링·되밀림 매도 없음)."""
+    hub, manager, it = prepare(mock_hub, STOP15, FINAL_TP)
+    hub.broker.unfilled_orders = Mock(return_value={})
+    await run(hub, it, 11_000)                       # +10% → 절반
+    hub.broker.sell.assert_called_once_with("005930", 5)
+    assert it.tp_stage == 1
+    hub.broker.position.return_value = Position(code="005930", quantity=5, avg_price=10_000.0)
+    for p in (11_950, 11_000, 10_500, 11_900):       # 고점에서 밀려도, 10% 기준가로 돌아와도 안 판다
+        await run(hub, it, p)
+    assert hub.broker.sell.call_count == 1
+    payload = hub.manual_trades.payload("005930")
+    assert payload["trailing"]["final_level"] == 12_000.0
+    await run(hub, it, 12_000)                       # +20% → 남은 전량
+    assert hub.broker.sell.call_args.args == ("005930", 5)
+    assert (it.tp_stage, it.take_profit.enabled, it.stop.enabled) == (0, False, False)
+
+
+async def test_stop_still_applies_after_partial(mock_hub):
+    """절반 매도 뒤 +20%에 못 가고 평단 −15% 이하면 나머지 손절."""
+    hub, manager, it = prepare(mock_hub, STOP15, FINAL_TP)
+    hub.broker.unfilled_orders = Mock(return_value={})
+    await run(hub, it, 11_000)
+    hub.broker.position.return_value = Position(code="005930", quantity=5, avg_price=10_000.0)
+    await run(hub, it, 8_600)
+    assert hub.broker.sell.call_count == 1
+    await run(hub, it, 8_500)                        # 평단 −15%
+    assert hub.broker.sell.call_args.args == ("005930", 5)
+    assert not it.stop.enabled and not it.take_profit.enabled
+
+
+async def test_stop_before_partial_sells_all(mock_hub):
+    hub, manager, it = prepare(mock_hub, STOP15, FINAL_TP)
+    await run(hub, it, 8_500)
+    hub.broker.sell.assert_called_once_with("005930", 10)
+
+
+async def test_final_pct_must_exceed_first_target(mock_hub):
+    hub, manager, it = prepare(mock_hub)
+    with pytest.raises(ValueError, match="나머지 익절"):
+        hub.manual_trades.set_exits("005930", STOP15, {**FINAL_TP, "final_pct": 10})

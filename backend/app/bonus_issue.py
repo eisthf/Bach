@@ -12,7 +12,7 @@
   계좌별 스위치(기본 꺼짐)가 켜져 있으면 공시 종목을 **수동 매매 목록**(origin "bonus" — 무상증자
   화면에만 보인다)에 올리고 매수 작업(``BuyJob``)을 돌린다. ``BuyJob``은 그 종목 카드의 기록이기도 하다
   (공시·권리락 일정·갭상승 계획). 손절·익절·보유·평단은 수동 매매와 같은 규칙(``manual_trade.ExitRule``,
-  계좌 잔고 기준)이다 — 기본 평단 −15% / +20%(전량, 또는 절반 매도 뒤 고점 −5% 트레일링).
+  계좌 잔고 기준)이다 — 기본 평단 −15% 손절 / +10%에서 절반 매도 → 나머지 +20%에서 전량(그 전엔 −15% 손절).
   매수 조건에 안 맞는 공시(유무상 제외, 이미 재개됨, 시가 상한 초과 등)도 카드는 올린다 — 손절·익절을
   끈 '수동' 상태로. 카드는 사람이 [수동 매매 화면으로]·[구간 매매로]·[삭제]하기 전까지 남는다.
 
@@ -510,7 +510,7 @@ class BonusWatcher:
 
 
 # ---------------------------------------------------------------- 계좌별 매수
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 
 @dataclass
@@ -518,9 +518,10 @@ class BonusSettings:
     enabled: bool = False            # 계좌별 자동 매수 스위치(기본 꺼짐)
     budget: int = 1_000_000          # 한 종목 매수 금액 상한
     order_mode: str = "expected"
-    take_profit_pct: float = 20.0    # 평단 +% 이상 익절
-    take_profit_partial: bool = False  # 익절: 전량(False) / 절반 매도 후 나머지 트레일링(True)
-    trail_pct: float = 5.0           # 부분 익절 뒤 고점 대비 −%
+    take_profit_pct: float = 10.0    # 평단 +% 이상 익절(절반 익절이면 절반)
+    take_profit_partial: bool = True  # 익절: 전량(False) / 절반 매도 후 나머지(True)
+    take_profit_final_pct: float = 20.0  # 절반 익절 뒤 나머지를 평단 +% 이상에서 전량. 0이면 트레일링
+    trail_pct: float = 5.0           # (take_profit_final_pct 0일 때) 부분 익절 뒤 고점 대비 −%
     stop_pct: float = 15.0           # 평단 −% 이하 전량 매도
     skip_above_pct: float = 0.0      # >0: (장중 공시) 체결 기준가가 기준가 대비 이 % 이상이면 안 산다
     open_max_pct: float = 10.0       # 장전·장후 공시: 시가 단일가 예상가가 기준가 대비 이 %를 넘으면 안 산다
@@ -533,7 +534,8 @@ class BonusSettings:
         """새 카드의 (손절, 익절) 규칙."""
         return (ExitRule(enabled=enabled, mode="pct", pct=self.stop_pct),
                 ExitRule(enabled=enabled, mode="pct", pct=self.take_profit_pct,
-                         partial=self.take_profit_partial, trail_pct=self.trail_pct))
+                         partial=self.take_profit_partial, trail_pct=self.trail_pct,
+                         final_pct=self.take_profit_final_pct if self.take_profit_partial else 0.0))
 
     @classmethod
     def parse(cls, data: dict, base: Optional["BonusSettings"] = None) -> "BonusSettings":
@@ -545,6 +547,7 @@ class BonusSettings:
             s = cls(enabled=bool(cur["enabled"]), budget=int(float(cur["budget"])),
                     order_mode=str(cur["order_mode"]), take_profit_pct=float(cur["take_profit_pct"]),
                     take_profit_partial=bool(cur["take_profit_partial"]),
+                    take_profit_final_pct=float(cur["take_profit_final_pct"] or 0),
                     trail_pct=float(cur["trail_pct"]),
                     stop_pct=float(cur["stop_pct"]), skip_above_pct=float(cur["skip_above_pct"] or 0),
                     open_max_pct=float(cur["open_max_pct"] or 0),
@@ -563,6 +566,10 @@ class BonusSettings:
             raise ValueError("손절 비율은 0 초과 100% 미만이어야 합니다.")
         if not 0 < s.trail_pct < 50:
             raise ValueError("트레일링 비율은 0 초과 50% 미만이어야 합니다.")
+        if not 0 <= s.take_profit_final_pct < 1000:
+            raise ValueError("나머지 익절 비율은 0(트레일링) 이상 1000% 미만이어야 합니다.")
+        if s.take_profit_partial and 0 < s.take_profit_final_pct <= s.take_profit_pct:
+            raise ValueError("나머지 익절 비율은 절반 익절 비율보다 커야 합니다.")
         if not 0 <= s.skip_above_pct <= 30:
             raise ValueError("건너뛰기 기준은 0(끔)~30% 여야 합니다.")
         if not 0 <= s.open_max_pct <= 30:
@@ -727,6 +734,9 @@ class BonusTradeManager:
         if raw.get("version") is None and (saved.get("take_profit_pct"), saved.get("stop_pct")) == (25.0, 10.0):
             # 예전 기본값(익절 +25%·손절 −10%) 그대로였으면 새 기본값(+20%·−15%)으로 옮긴다.
             saved.update(take_profit_pct=20.0, stop_pct=15.0)
+        if (raw.get("version") or 0) < 3:
+            # 2026-11-29: 익절을 +10% 절반 → 나머지 +20% 전량으로(트레일링 없음), 손절 −15%는 그대로.
+            saved.update(take_profit_pct=10.0, take_profit_partial=True, take_profit_final_pct=20.0)
         try:
             self.settings = BonusSettings.parse(saved)
         except ValueError as e:
@@ -778,7 +788,10 @@ class BonusTradeManager:
                 "after_resume": "재개 후 첫 체결가"}[s.order_mode]
         skip = f", 재개가 기준가 +{s.skip_above_pct:g}% 이상 건너뜀" if s.skip_above_pct > 0 else ""
         opening = f", 시가 매수는 +{s.open_max_pct:g}% 이하만" if s.open_max_pct > 0 else ""
-        part = f"(절반, 나머지 고점 −{s.trail_pct:g}%)" if s.take_profit_partial else ""
+        part = ""
+        if s.take_profit_partial:
+            part = (f"(절반, 나머지 +{s.take_profit_final_pct:g}%)" if s.take_profit_final_pct > 0
+                    else f"(절반, 나머지 고점 −{s.trail_pct:g}%)")
         ratio = f", 1주당 배정 {s.min_ratio:g}주 이상만" if s.min_ratio > 0 else ""
         return (f"{s.budget:,}원 {mode}, 익절 +{s.take_profit_pct:g}%{part}, 손절 −{s.stop_pct:g}%"
                 f"{skip}{opening}{ratio}" + (", 유무상 포함" if s.include_paid else ""))

@@ -44,7 +44,11 @@ def test_target_time():
 def test_settings_validation():
     s = BonusSettings.parse({})
     assert (s.enabled, s.budget, s.order_mode, s.take_profit_pct, s.stop_pct, s.open_max_pct,
-            s.take_profit_partial, s.trail_pct) == (False, 1_000_000, "expected", 20.0, 15.0, 10.0, False, 5.0)
+            s.take_profit_partial, s.take_profit_final_pct) == (False, 1_000_000, "expected", 10.0, 15.0, 10.0,
+                                                                 True, 20.0)
+    with pytest.raises(ValueError):  # 나머지 익절은 절반 익절보다 높아야
+        BonusSettings.parse({"take_profit_final_pct": 10.0})
+    assert BonusSettings.parse({"take_profit_final_pct": 0}).take_profit_final_pct == 0  # 0 = 트레일링
     with pytest.raises(ValueError):
         BonusSettings.parse({"order_mode": "x"})
     with pytest.raises(ValueError):
@@ -120,8 +124,8 @@ async def test_upper_limit_mode_buys_within_budget_with_exits(bonus):
     await wait_status(job, "sent")
     item = hub.manual_trades.items["005930"]
     assert item.origin == "bonus"
-    assert (item.stop.enabled, item.stop.pct, item.take_profit.enabled, item.take_profit.pct) == (
-        True, 15.0, True, 20.0)
+    assert (item.stop.enabled, item.stop.pct, item.take_profit.enabled, item.take_profit.pct,
+            item.take_profit.partial, item.take_profit.final_pct) == (True, 15.0, True, 10.0, True, 20.0)
     assert bt.jobs["005930"].kind == "intraday"
     pos = hub.broker.position("005930")
     assert pos.quantity == job.qty > 0
@@ -463,11 +467,19 @@ def test_old_default_exits_migrate(mock_hub, tmp_path):
     bt._path.write_text(json.dumps({"settings": {"enabled": True, "take_profit_pct": 25.0,
                                                  "stop_pct": 10.0}}), encoding="utf-8")
     bt.restore()
-    assert (bt.settings.take_profit_pct, bt.settings.stop_pct, bt.settings.enabled) == (20.0, 15.0, True)
-    bt._path.write_text(json.dumps({"version": 2, "settings": {"take_profit_pct": 25.0, "stop_pct": 10.0}}),
-                        encoding="utf-8")
+    assert (bt.settings.take_profit_pct, bt.settings.stop_pct, bt.settings.enabled) == (10.0, 15.0, True)
+    # version 2(2026-11-29 전): 익절은 +10% 절반 → 나머지 +20%로 옮기고 손절은 그대로 둔다.
+    bt._path.write_text(json.dumps({"version": 2, "settings": {
+        "take_profit_pct": 20.0, "take_profit_partial": True, "trail_pct": 5.0, "stop_pct": 12.0}}),
+        encoding="utf-8")
     bt.restore()
-    assert (bt.settings.take_profit_pct, bt.settings.stop_pct) == (25.0, 10.0)
+    s = bt.settings
+    assert (s.take_profit_pct, s.take_profit_partial, s.take_profit_final_pct, s.stop_pct) == (10.0, True, 20.0, 12.0)
+    # version 3 저장값은 그대로
+    bt._path.write_text(json.dumps({"version": 3, "settings": {"take_profit_pct": 25.0, "stop_pct": 10.0,
+                                                               "take_profit_final_pct": 40.0}}), encoding="utf-8")
+    bt.restore()
+    assert (bt.settings.take_profit_pct, bt.settings.stop_pct, bt.settings.take_profit_final_pct) == (25.0, 10.0, 40.0)
 
 
 # ---------------------------------------------------------------- 카드: 수동·갭상승·옮기기

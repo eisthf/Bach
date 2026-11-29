@@ -17,6 +17,8 @@
   더 사면 선도 따라 움직인다.
   익절을 '부분'(``partial``)으로 두면 익절 기준에서 보유의 절반만 팔고(``tp_stage`` 1), 나머지는 그 뒤
   고점 대비 −``trail_pct``% 또는 익절 기준가 재도달(되밀림) 중 먼저 오는 쪽에서 전량 판다. 손절은 계속 본다.
+  ``final_pct``(>0)를 두면 트레일링 대신 평단 +``final_pct``% 이상에서 남은 전량을 판다(되밀림 매도 없음,
+  손절은 계속 본다 — 무상증자 매매 기본: +10% 절반 → +20% 나머지, 그 전엔 −15% 손절).
 - 한 종목은 한 방식으로만(``occupied``) — 다른 목록과 같은 종목을 함께 두지 않는다.
 """
 from __future__ import annotations
@@ -58,6 +60,7 @@ class ExitRule:
     """자동 손절 또는 익절 한 가지. mode="pct"면 평단 대비 %, "price"면 가격 라인.
 
     익절만: ``partial``이면 기준에서 절반 매도 후 나머지는 고점 −``trail_pct``% 트레일링(기준가 재도달 시 전량).
+    ``final_pct``(>0)면 트레일링 대신 평단 +``final_pct``% 이상에서 나머지 전량.
     """
     enabled: bool = False
     mode: str = "pct"
@@ -65,6 +68,13 @@ class ExitRule:
     price: float = 0.0
     partial: bool = False
     trail_pct: float = 5.0
+    final_pct: float = 0.0
+
+    def final_level(self, avg: float) -> Optional[float]:
+        """부분 익절 뒤 남은 수량의 익절가(평단 +final_pct%). 트레일링 방식이면 None."""
+        if not (self.partial and self.final_pct > 0 and avg > 0):
+            return None
+        return avg * (1 + self.final_pct / 100)
 
     def level(self, avg: float, side: str) -> Optional[float]:
         """발동 가격. 비율 방식은 평단이 있어야 정해진다."""
@@ -87,7 +97,7 @@ class ExitRule:
 
     def to_dict(self) -> dict:
         return {"enabled": self.enabled, "mode": self.mode, "pct": self.pct, "price": self.price,
-                "partial": self.partial, "trail_pct": self.trail_pct}
+                "partial": self.partial, "trail_pct": self.trail_pct, "final_pct": self.final_pct}
 
     @classmethod
     def parse(cls, data: Optional[dict], side: str, default_pct: float) -> "ExitRule":
@@ -101,6 +111,7 @@ class ExitRule:
             pct = float(data.get("pct", default_pct))
             price = float(data.get("price") or 0)
             trail = float(data.get("trail_pct") or 5.0)
+            final = float(data.get("final_pct") or 0)
         except (TypeError, ValueError):
             raise ValueError(f"{name} 값은 숫자여야 합니다.") from None
         enabled = bool(data.get("enabled"))
@@ -112,8 +123,13 @@ class ExitRule:
             raise ValueError(f"{name} 라인 가격을 정하세요.")
         if partial and enabled and not 0 < trail < 50:
             raise ValueError("트레일링 비율은 0 초과 50% 미만이어야 합니다.")
+        if partial and enabled and not 0 <= final < 1000:
+            raise ValueError("나머지 익절 비율은 0(트레일링) 이상 1000% 미만이어야 합니다.")
+        if partial and enabled and final > 0 and mode == "pct" and final <= pct:
+            raise ValueError("나머지 익절 비율은 절반 익절 비율보다 커야 합니다.")
         return cls(enabled=enabled, mode=mode, pct=pct if 0 < pct < high else default_pct,
-                   price=max(0.0, price), partial=partial, trail_pct=trail if 0 < trail < 50 else 5.0)
+                   price=max(0.0, price), partial=partial, trail_pct=trail if 0 < trail < 50 else 5.0,
+                   final_pct=final if partial and 0 < final < 1000 else 0.0)
 
 
 @dataclass
@@ -167,7 +183,9 @@ class ManualTradeManager:
                 for side, rule in (("stop", it.stop), ("take_profit", it.take_profit))
             },
             "trailing": ({"tp_level": it.tp_level, "peak": it.peak,
-                          "trail_pct": it.take_profit.trail_pct} if it.tp_stage == 1 else None),
+                          "trail_pct": it.take_profit.trail_pct, "final_pct": it.take_profit.final_pct,
+                          "final_level": it.take_profit.final_level(pos.avg_price if verified else 0.0)}
+                         if it.tp_stage == 1 else None),
             "position": pos.model_dump(), "position_verified": verified,
         }
 
@@ -349,7 +367,9 @@ class ManualTradeManager:
                 text = f"{name} {rule.price:,.0f}원 {'미만' if side == 'stop' else '이상'}"
             else:
                 text = f"{name} 평단 {'−' if side == 'stop' else '+'}{rule.pct:g}%"
-            if rule.partial:
+            if rule.partial and rule.final_pct > 0:
+                text += f"(절반, 나머지 평단 +{rule.final_pct:g}%)"
+            elif rule.partial:
                 text += f"(절반, 나머지 고점 −{rule.trail_pct:g}% 트레일링)"
             return text
         return f"{one(it.stop, 'stop')}, {one(it.take_profit, 'take_profit')}"
@@ -408,7 +428,16 @@ class ManualTradeManager:
         side, level = "stop", it.stop.hit(tick.price, pos.avg_price, "stop")
         rule = it.stop
         partial = False
-        if level is None and it.tp_stage == 1:
+        if level is None and it.tp_stage == 1 and it.take_profit.final_pct > 0:
+            # 부분 익절 뒤(나머지 익절가 방식): 평단 +final% 이상이면 남은 전량. 그 전엔 손절만 본다.
+            rule = it.take_profit
+            final = rule.final_level(pos.avg_price)
+            if final is not None and tick.price >= final:
+                side, level = "take_profit", final
+                qty = await self._sellable(it.code, pos.quantity)
+                if qty <= 0:
+                    return
+        elif level is None and it.tp_stage == 1:
             # 부분 익절 뒤: 고점 −t% 또는 익절 기준가로 되밀리면 남은 전량.
             rule = it.take_profit
             trail = it.peak * (1 - rule.trail_pct / 100)
@@ -428,9 +457,13 @@ class ManualTradeManager:
         name = "손절" if side == "stop" else "익절"
         if partial:
             name = "부분 익절"
+        elif side == "take_profit" and it.tp_stage == 1 and rule.final_pct > 0:
+            name = "나머지 익절"
         elif side == "take_profit" and it.tp_stage == 1:
             name = "트레일링 익절" if level > it.tp_level else "익절(기준가 되밀림)"
-        if it.tp_stage == 1 and side == "take_profit":
+        if it.tp_stage == 1 and side == "take_profit" and rule.final_pct > 0:
+            basis = f"평단 {pos.avg_price:,.0f} +{rule.final_pct:g}% = {level:,.0f}"
+        elif it.tp_stage == 1 and side == "take_profit":
             basis = (f"고점 {it.peak:,.0f} −{rule.trail_pct:g}% / 익절 기준 {it.tp_level:,.0f} 중 높은 값 "
                      f"{level:,.0f}")
         elif rule.mode == "price":
@@ -460,13 +493,15 @@ class ManualTradeManager:
 
         self.hub.broker.invalidate()
         if partial:
-            # 절반만 팔았다 — 남은 절반은 트레일링으로 관리한다(손절도 계속 본다).
+            # 절반만 팔았다 — 남은 절반은 트레일링(또는 나머지 익절가)으로 관리한다(손절도 계속 본다).
             it.tp_stage, it.tp_level, it.peak = 1, level, tick.price
             it.exit_triggered = False
             self.persist()
+            rest = (f"평단 +{rule.final_pct:g}% 이상에서 매도" if rule.final_pct > 0
+                    else f"고점 −{rule.trail_pct:g}% 또는 {level:,.0f} 되밀림에 매도")
             self._log(it.code,
                       f"자동 부분 익절: {qty}/{pos.quantity}주 시장가 매도 전송 (현재가 {tick.price:,.0f}, {basis}) "
-                      f"— 나머지는 고점 −{rule.trail_pct:g}% 또는 {level:,.0f} 되밀림에 매도",
+                      f"— 나머지는 {rest}",
                       event="manual_stop_triggered", side="take_profit_partial", price=tick.price,
                       stop_price=level, avg_price=pos.avg_price, mode=rule.mode, pct=rule.pct, quantity=qty)
         else:

@@ -4,6 +4,7 @@
 // 조건이 되면 서버가 보유 전량을 시장가로 한 번 팔고 둘 다 끈다(backend/app/manual_trade.py).
 // 익절은 '절반 익절'로 둘 수 있다: 기준에서 절반을 팔고, 나머지는 고점 −t% 또는 익절 기준가 되밀림에 판다
 // (그동안 item.trailing = {tp_level, peak, trail_pct} — 차트에 '트레일링' 선).
+// final_pct(>0)면 나머지는 트레일링 대신 평단 +final% 이상에서 판다(item.trailing.final_level — '나머지 익절' 선).
 // 설정은 카드가 '초안(draft)'으로 들고 있다 — 폼과 차트 선이 같은 초안을 보고, 차트의 선을 끌면
 // 그 가격의 라인 방식으로 바뀐다. 긋는 중(pick)인 쪽도 초안이 들고 있다. [저장]해야 서버에 반영된다.
 import React, { useEffect, useMemo, useState } from 'react'
@@ -18,15 +19,20 @@ const SIDES = [
 ]
 const ruleOf = (r, pct) => ({
   enabled: !!r?.enabled, mode: r?.mode || 'pct', pct: r?.pct ?? pct, price: r?.price || 0,
-  partial: !!r?.partial, trail_pct: r?.trail_pct ?? 5,
+  partial: !!r?.partial, trail_pct: r?.trail_pct ?? 5, final_pct: r?.final_pct ?? 0,
 })
 // 서버에 보낼 모양(폼 문자열 → 숫자).
 export const ruleBody = (r) => ({
   enabled: r.enabled, mode: r.mode, pct: Number(r.pct), price: Number(r.price) || 0,
   partial: !!r.partial, trail_pct: Number(r.trail_pct) || 5,
+  final_pct: r.partial ? Number(r.final_pct) || 0 : 0,
 })
-// 부분 익절 뒤 남은 절반을 파는 가격: 고점 −t% 와 익절 기준가 중 높은 쪽.
-export const trailLevel = (t) => (t ? Math.max(t.peak * (1 - t.trail_pct / 100), t.tp_level) : null)
+// 부분 익절 뒤 남은 절반을 파는 가격: 나머지 익절가 방식이면 평단 +final%, 아니면 고점 −t% 와 익절 기준가 중 높은 쪽.
+export const trailLevel = (t) => {
+  if (!t) return null
+  if (t.final_pct > 0) return t.final_level || null
+  return Math.max(t.peak * (1 - t.trail_pct / 100), t.tp_level)
+}
 const fromItem = (exits) => ({
   stop: ruleOf(exits?.stop, 5),
   take_profit: ruleOf(exits?.take_profit, 10),
@@ -81,7 +87,7 @@ export function useExitLines(draft, avg, trailing = null) {
     const lines = []
     const drag = []
     if (avg > 0) lines.push({ price: avg, color: '#888', title: '평단', dashed: true })
-    if (trailing) lines.push({ price: trailLevel(trailing), color: '#2e7d32', title: '트레일링', dashed: true })
+    if (trailing && trailLevel(trailing)) lines.push({ price: trailLevel(trailing), color: '#2e7d32', title: trailing.final_pct > 0 ? '나머지 익절' : '트레일링', dashed: true })
     SIDES.forEach((s) => {
       const rule = draft[s.key]
       const level = exitLevel(rule, avg, s.key)
@@ -116,7 +122,9 @@ export default function ManualExits({ account, code, position, verified, tick, e
     if (r.mode === 'price' && !(Number(r.price) > 0)) return [`차트에 ${s.name} 라인을 그으세요.`]
     const high = s.key === 'stop' ? 100 : 1000
     if (r.mode === 'pct' && !(Number(r.pct) > 0 && Number(r.pct) < high)) return [`${s.name} 비율은 0 초과 ${high}% 미만이어야 합니다.`]
-    if (s.key === 'take_profit' && r.partial && !(Number(r.trail_pct) > 0 && Number(r.trail_pct) < 50)) return ['트레일링 비율은 0 초과 50% 미만이어야 합니다.']
+    const finalOn = Number(r.final_pct) > 0
+    if (s.key === 'take_profit' && r.partial && !finalOn && !(Number(r.trail_pct) > 0 && Number(r.trail_pct) < 50)) return ['트레일링 비율은 0 초과 50% 미만이어야 합니다.']
+    if (s.key === 'take_profit' && r.partial && finalOn && r.mode === 'pct' && !(Number(r.final_pct) > Number(r.pct))) return ['나머지 익절 비율은 절반 익절 비율보다 커야 합니다.']
     return []
   })
   const lo = draft.stop.enabled ? exitLevel(draft.stop, avg, 'stop') : null
@@ -179,21 +187,42 @@ export default function ManualExits({ account, code, position, verified, tick, e
               )}
             </span>
             {s.key === 'take_profit' && (
-              <label className="checkfield exit-partial" title="익절 기준에서 보유의 절반을 팔고, 나머지는 그 뒤 고점 대비 −t%로 떨어지거나 익절 기준가로 되밀리면 판다">
-                <input type="checkbox" checked={!!r.partial} onChange={(e) => update(s.key, { partial: e.target.checked })} />
-                절반 익절 후 트레일링
+              <div className="checkfield exit-partial">
+                <label title="익절 기준에서 보유의 절반을 팔고, 나머지는 아래 방식으로 판다(그동안 손절도 계속 본다)">
+                  <input type="checkbox" checked={!!r.partial} onChange={(e) => update(s.key, { partial: e.target.checked })} />
+                  절반 익절
+                </label>
                 {r.partial && (
                   <span className="exit-input">
-                    고점 −<input type="number" min="0.5" step="0.5" value={r.trail_pct}
-                      onChange={(e) => update(s.key, { trail_pct: e.target.value })} aria-label="트레일링 비율" />%
+                    · 나머지{' '}
+                    <select value={Number(r.final_pct) > 0 ? 'final' : 'trail'} aria-label="나머지 매도 방식"
+                      onChange={(e) => update(s.key, e.target.value === 'final'
+                        ? { final_pct: Number(r.final_pct) > 0 ? r.final_pct : (r.mode === 'pct' ? Number(r.pct) * 2 || 20 : 20) }
+                        : { final_pct: 0 })}>
+                      <option value="final">평단 +%에서 전량</option>
+                      <option value="trail">고점 대비 트레일링</option>
+                    </select>{' '}
+                    {Number(r.final_pct) > 0 ? (
+                      <>+<input type="number" min="0.5" step="0.5" value={r.final_pct}
+                        onChange={(e) => update(s.key, { final_pct: e.target.value })} aria-label="나머지 익절 비율" />%</>
+                    ) : (
+                      <>−<input type="number" min="0.5" step="0.5" value={r.trail_pct}
+                        onChange={(e) => update(s.key, { trail_pct: e.target.value })} aria-label="트레일링 비율" />%</>
+                    )}
                   </span>
                 )}
-              </label>
+              </div>
             )}
           </div>
         )
       })}
-      {trailing && (
+      {trailing && trailing.final_pct > 0 && (
+        <div className="exit-trailing">
+          절반 익절 끝 · 남은 수량은 평단 +{trailing.final_pct}%
+          {trailing.final_level ? ` (${fmt(trailing.final_level)}원)` : ''} 이상에서 전량, 그 전엔 손절선에서 손절
+        </div>
+      )}
+      {trailing && !(trailing.final_pct > 0) && (
         <div className="exit-trailing">
           절반 익절 끝 · 남은 수량 트레일링 중 — 고점 {fmt(trailing.peak)}원, 매도선 {fmt(trailLevel(trailing))}원
           (고점 −{trailing.trail_pct}% / 익절 기준 {fmt(trailing.tp_level)}원 중 높은 값)
