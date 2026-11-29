@@ -31,6 +31,9 @@
 9. **장전 단일가 예상체결가가 REST에 없다** (2026-11-23~28 확인) — 08:40·08:59:40에 ka10001
    ``exp_cntr_pric``는 빈 값, 08:40의 ka10007·ka10095는 ``-0``(ka10007 예상 매도·매수 호가만
    NXT 값). 08:59:40의 ka10007·ka10095와 실시간 0H(주식예상체결)는 확인 중 — ``auction_probe``·``expected_0h`` 이벤트 로그 참고.
+10. **계좌 TR은 TR별 초당 1회** (2026-11-12 18시부터, 이전 5회) — kt00001·kt00007·kt00018 등
+   19개(``ACCOUNT_TRS``). 넘으면 1700 '허용된 API 요청 개수를 초과'. 게이트가 같은 TR·같은
+   토큰끼리 ``ACCOUNT_TR_INTERVAL`` 간격을 두고, 본문으로 온 1700~1702도 물러섰다 재시도한다.
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ from typing import Dict, List, Optional
 
 import requests
 
+from ..event_log import record_event
 from ..timing import mark
 
 logger = logging.getLogger("bach.kiwoom")
@@ -82,11 +86,24 @@ _next_allowed = 0.0           # 다음 호출이 허용되는 monotonic 시각
 _orders_waiting = 0           # 게이트 앞에서 대기 중인 주문 수
 MIN_REST_INTERVAL = 0.35      # 초당 ~3건
 
+# 계좌 TR 19개는 2026-11-12 18시부터 TR별 초당 1회(이전 5회)다(키움 공지 2026-11-09).
+# 전역 0.35초 간격만으로는 같은 TR이 1초 안에 두 번 나가 1700(허용된 API 요청 개수 초과)을
+# 맞는다 — 잔고(kt00018)는 주문 직후 캐시를 비워 여러 엔진이 잇달아 부른다.
+# 같은 TR·같은 토큰(=앱키, 계좌마다 다르다)끼리 ACCOUNT_TR_INTERVAL 간격을 둔다.
+ACCOUNT_TRS = frozenset({
+    "kt00001", "kt00002", "kt00003", "kt00004", "kt00005", "kt00007", "kt00008", "kt00009",
+    "kt00013", "kt00015", "kt00016", "kt00017", "kt00018",
+    "kt50020", "kt50021", "kt50030", "kt50031", "kt50032", "kt50075",
+})
+ACCOUNT_TR_INTERVAL = 1.05
+_tr_next: dict = {}           # (api-id, 토큰 해시) → 그 TR 다음 호출 허용 시각
 
-def _reserve_slot(priority: bool = False) -> None:
+
+def _reserve_slot(priority: bool = False, tr_key: Optional[tuple] = None) -> None:
     """전역 직렬화: 보낼 수 있는 시각이 되면 슬롯을 잡는다.
 
     ``priority=True``(주문)는 대기 중인 일반 호출보다 먼저 슬롯을 가져간다.
+    ``tr_key``(계좌 TR)는 같은 키의 직전 호출에서 ``ACCOUNT_TR_INTERVAL`` 도 지나야 한다.
     """
     global _next_allowed, _orders_waiting
     with _rest_cond:
@@ -95,9 +112,11 @@ def _reserve_slot(priority: bool = False) -> None:
         try:
             while True:
                 now = _time.monotonic()
-                wait = _next_allowed - now
+                wait = max(_next_allowed, _tr_next.get(tr_key, 0.0) if tr_key else 0.0) - now
                 if wait <= 0 and (priority or _orders_waiting == 0):
                     _next_allowed = now + MIN_REST_INTERVAL
+                    if tr_key:
+                        _tr_next[tr_key] = now + ACCOUNT_TR_INTERVAL
                     return
                 # 시각이 안 됐으면 그때까지, 주문에 양보 중이면 주문이 슬롯을
                 # 잡고 깨울 때까지(안전하게 상한을 둔다) 기다린다.
@@ -106,6 +125,41 @@ def _reserve_slot(priority: bool = False) -> None:
             if priority:
                 _orders_waiting -= 1
                 _rest_cond.notify_all()
+
+
+def _account_tr_key(headers: dict) -> Optional[tuple]:
+    api = headers.get("api-id")
+    if api not in ACCOUNT_TRS:
+        return None
+    return api, hash(headers.get("authorization", ""))
+
+
+def is_rate_limited(data: dict) -> bool:
+    """1700(API별)·1701(전체)·1702(그룹) 유량 초과 응답인가."""
+    code = str(data.get("return_code", ""))
+    return code in ("1700", "1701", "1702") or bool(
+        re.search(r"(?<!\d)170[012](?!\d)", str(data.get("return_msg") or "")))
+
+
+def _rate_limit_code(data) -> str:
+    """유량 초과 응답의 오류코드(1700 API별 / 1701 전체 / 1702 그룹). 본문은 남기지 않는다."""
+    if not isinstance(data, dict):
+        return ""
+    code = str(data.get("return_code", ""))
+    if code in ("1700", "1701", "1702"):
+        return code
+    m = re.search(r"(?<!\d)(170[012])(?!\d)", str(data.get("return_msg") or ""))
+    return m.group(1) if m else ""
+
+
+def _log_rate_limited(api: str, http: int, code: str, attempt: int) -> None:
+    """계좌 TR 한도를 TR별(1700)로 볼지 19개 묶음(1702)으로 볼지 가릴 근거."""
+    try:
+        record_event(f"유량 초과: {api} ({code or 'HTTP ' + str(http)})", event="rest_rate_limited",
+                     api=api, http=http, code=code, attempt=attempt + 1,
+                     account_tr=api in ACCOUNT_TRS)
+    except Exception:  # noqa: BLE001 — 기록 실패가 조회를 막으면 안 된다
+        pass
 
 
 def _penalize(seconds: float) -> None:
@@ -123,7 +177,8 @@ def _post(url: str, headers: dict, body: dict, timeout: float,
         is_order = headers.get("api-id") in ("kt10000", "kt10001", "kt10003")
         if is_order:
             mark("gate_start")
-        _reserve_slot(priority=is_order)
+        tr_key = _account_tr_key(headers)
+        _reserve_slot(priority=is_order, tr_key=tr_key)
         if is_order:
             mark("http_start")
         try:
@@ -137,6 +192,15 @@ def _post(url: str, headers: dict, body: dict, timeout: float,
             _penalize(0.4 * (attempt + 1))
             continue
         if resp.status_code == 429:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            _log_rate_limited(headers.get("api-id", ""), 429, _rate_limit_code(body), attempt)
+            if tr_key:
+                with _rest_cond:
+                    _tr_next[tr_key] = max(_tr_next.get(tr_key, 0.0),
+                                           _time.monotonic() + ACCOUNT_TR_INTERVAL * (attempt + 1))
             _penalize(0.5 * (attempt + 1))
             continue
         if resp.status_code == 401:
@@ -147,6 +211,15 @@ def _post(url: str, headers: dict, body: dict, timeout: float,
             raise KiwoomRequestError(f"{headers.get('api-id')}: 응답 파싱 실패") from None
         if isinstance(data, dict) and is_auth_error(data):
             raise KiwoomAuthError(f"{headers.get('api-id')}: 토큰 인증 거부")
+        if isinstance(data, dict) and not is_order and is_rate_limited(data):
+            # 본문으로 오는 유량 초과도 429처럼 물러섰다가 다시 보낸다(주문은 재전송 금지).
+            _log_rate_limited(headers.get("api-id", ""), resp.status_code, _rate_limit_code(data), attempt)
+            if tr_key:
+                with _rest_cond:
+                    _tr_next[tr_key] = max(_tr_next.get(tr_key, 0.0),
+                                           _time.monotonic() + ACCOUNT_TR_INTERVAL * (attempt + 1))
+            _penalize(0.5 * (attempt + 1))
+            continue
         if resp.status_code != 200 or not isinstance(data, dict) or str(data.get("return_code")) != "0":
             raise KiwoomRequestError(f"{headers.get('api-id')}: 요청 실패(HTTP {resp.status_code})")
         return resp
