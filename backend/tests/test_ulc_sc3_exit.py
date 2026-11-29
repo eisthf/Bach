@@ -1,4 +1,4 @@
-"""SC3 익절·손절 — 전량 익절(ulc_sc3_tp_all, 기본 켬)과 3차 기준 손절·3차 뒤 익절(백테스트용, 기본 끔).
+"""SC3 익절·손절 — 평단 +2% 익절(ulc_sc3_tp)·전량 익절(ulc_sc3_tp_all)·3차가 −3% 손절(ulc_sc3_sl_last).
 
 2026-09~11 SC3 62건 백테스트: 절반 익절 + 고점 −2% 트레일링보다 익절가 전량 매도가 나았다.
 """
@@ -67,7 +67,7 @@ async def test_sc2_still_half_and_trailing():
 
 
 async def test_sc3_last_leg_stop_and_full_take_profit_lines():
-    eng, _ = make(10_800, ulc_sc3_sl_last=0.03, ulc_sc3_tp_full=0.02)
+    eng, _ = make(10_800)
     t2, t3 = eng.legs[1].target, eng.legs[2].target
     sells = []
     await feed(eng, sells, 10_800, t2)
@@ -97,3 +97,18 @@ async def test_sc2_stop_still_uses_avg():
     eng, _ = make(10_600)
     await feed(eng, [], 10_600, eng.legs[1].target)
     assert eng.all_filled and eng._stop_line() == eng.avg_cost * 0.95
+
+
+async def test_restore_migrates_old_saved_zero_stop(mock_hub):
+    """cfb3c04 판 저장본의 0(그때 기본값)은 새 기본 3%로, 그 뒤 사람이 둔 0은 그대로."""
+    hub, _, _ = mock_hub
+    stock = hub.add_stock("005930", "")
+    if stock.task:
+        stock.task.cancel()
+    old = {"ulc_sc3_sl_last": 0.0, "ulc_sc3_tp_full": 0.0, "ulc_sc3_tp": 0.02, "max_buy_amount": 700_000}
+    hub._restore_config(stock, {"config": old})
+    assert stock.config.ulc_sc3_sl_last == 0.03 and stock.config.max_buy_amount == 700_000
+    assert "ulc_sc3_tp_full" not in stock.config.model_dump()
+
+    hub._restore_config(stock, {"config": {"ulc_sc3_sl_last": 0.0, "max_buy_amount": 700_000}})
+    assert stock.config.ulc_sc3_sl_last == 0.0

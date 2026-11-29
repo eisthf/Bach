@@ -371,6 +371,11 @@ class Hub:
     def _restore_config(self, stock: Stock, entry: dict) -> None:
         cfg = entry.get("config")
         if cfg:
+            # cfb3c04 판 저장본(ulc_sc3_tp_full 키가 있다)은 SC3 3차가 손절이 기본 꺼짐(0)이던 때
+            # 설정 전체를 저장한 것이다. 사람이 끈 값이 아니므로 새 기본값(3%)으로 옮긴다.
+            # 다음 저장부터는 그 키가 없어 사람이 0으로 둔 값은 그대로 남는다.
+            if "ulc_sc3_tp_full" in cfg and not cfg.get("ulc_sc3_sl_last"):
+                cfg = {k: v for k, v in cfg.items() if k != "ulc_sc3_sl_last"}
             try:
                 stock.config = AutoConfig(**cfg)
             except Exception:  # noqa: BLE001

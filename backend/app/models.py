@@ -86,8 +86,6 @@ class AutoConfig(BaseModel):
     ulc_sc3_sl_last: float = Field(
         0.03, ge=0, le=0.5,
         description="SC3 손절선을 3차 매수가 × (1−값)으로(0이면 평단 × (1−ulc_sl))")
-    ulc_sc3_tp_full: float = Field(
-        0.0, ge=0, le=1.0, description="SC3 3차 매수 뒤 익절 비율(평단 대비, 0이면 ulc_tp)")
 
     # 트레일링 스탑
     ulc_trailing: bool = Field(True, description="트레일링 스탑 활성화")

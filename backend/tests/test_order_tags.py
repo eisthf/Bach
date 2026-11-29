@@ -268,6 +268,6 @@ def test_describe_exit_settings():
     assert describe_exit(exit_settings(AutoConfig())) == "손절 −5%(SC3는 3차가 −3%) · 익절 +5%(SC3 +2%) · 트레일링 −2%·보장 +15%(SC3는 전량 익절)"
     cfg = AutoConfig(ulc_sl=0.03, ulc_manual_on_stop=True, ulc_trailing=False, ulc_sc3_tp=0, ulc_sc3_sl_last=0)
     assert describe_exit(exit_settings(cfg)) == "손절 −3%(자동매도 없이 수동 인계) · 익절 +5% · 트레일링 끔"
-    cfg = AutoConfig(ulc_sc3_tp=0, ulc_sc3_tp_all=False, ulc_sc3_sl_last=0.03, ulc_sc3_tp_full=0.02)
+    cfg = AutoConfig(ulc_sc3_tp=0, ulc_sc3_tp_all=False)
     assert describe_exit(exit_settings(cfg)) == (
-        "손절 −5%(SC3는 3차가 −3%) · 익절 +5%(SC3 3차 뒤 +2%) · 트레일링 −2%·보장 +15%")
+        "손절 −5%(SC3는 3차가 −3%) · 익절 +5% · 트레일링 −2%·보장 +15%")

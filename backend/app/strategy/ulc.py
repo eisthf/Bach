@@ -40,7 +40,7 @@ class Phase(str, Enum):
 
 # 매매를 되짚을 때 필요한 청산 설정. 종목마다 다를 수 있어 자동매매 시작 로그와 주문 태그에 남긴다.
 EXIT_KEYS = ("ulc_tp", "ulc_sl", "ulc_manual_on_stop", "ulc_stop_requires_below_prev_close",
-             "ulc_trailing", "ulc_t", "ulc_g", "ulc_sc3_sl_last", "ulc_sc3_tp_full",
+             "ulc_trailing", "ulc_t", "ulc_g", "ulc_sc3_sl_last",
              "ulc_sc3_tp", "ulc_sc3_tp_all")
 
 
@@ -62,8 +62,6 @@ def describe_exit(s: dict) -> str:
     tp = f"익절 +{pct(s['ulc_tp'])}"
     if s.get("ulc_sc3_tp"):
         tp += f"(SC3 +{pct(s['ulc_sc3_tp'])})"
-    if s.get("ulc_sc3_tp_full"):
-        tp += f"(SC3 3차 뒤 +{pct(s['ulc_sc3_tp_full'])})"
     parts = [stop, tp]
     if s.get("ulc_trailing"):
         trail = f"트레일링 −{pct(s['ulc_t'])}·보장 +{pct(s['ulc_g'])}"
@@ -787,15 +785,9 @@ class UlcEngine:
         return bool(c.ulc_trailing) and not (self.scenario == 3 and c.ulc_sc3_tp_all)
 
     def _tp_line(self) -> float:
-        """익절선 = 평단 × (1+ulc_tp). SC3는 ``ulc_sc3_tp`` 가 있으면 그 비율, 3차 매수 뒤엔
-        ``ulc_sc3_tp_full`` 이 있으면 그 비율이 우선."""
+        """익절선 = 평단 × (1+ulc_tp). SC3는 ``ulc_sc3_tp`` 가 있으면 그 비율(1차부터)."""
         c = self.config
-        if c.ulc_sc3_tp_full and self._sc3_full():
-            ratio = c.ulc_sc3_tp_full
-        elif c.ulc_sc3_tp and self.scenario == 3:
-            ratio = c.ulc_sc3_tp
-        else:
-            ratio = c.ulc_tp
+        ratio = c.ulc_sc3_tp if c.ulc_sc3_tp and self.scenario == 3 else c.ulc_tp
         return self.avg_cost * (1 + ratio)
 
     def _stop_line(self) -> float:
