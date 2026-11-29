@@ -84,3 +84,16 @@ async def test_sc3_last_leg_stop_and_full_take_profit_lines():
     held = eng.shares
     await feed(eng, sells, int(eng.avg_cost * 1.02) + 10)      # 3차 뒤 +2% → 전량(SC3 전량 익절)
     assert len(sells) == 1 and sells[0][0] == held and eng.phase == Phase.DONE
+
+
+async def test_default_sc3_stop_is_last_leg_minus_3pct():
+    eng, _ = make(10_800)
+    t2, t3 = eng.legs[1].target, eng.legs[2].target
+    await feed(eng, [], 10_800, t2, t3)
+    assert eng.all_filled and eng._stop_line() == t3 * 0.97   # 평단 −5%(≈ 3차가 −0.1%)가 아니라
+
+
+async def test_sc2_stop_still_uses_avg():
+    eng, _ = make(10_600)
+    await feed(eng, [], 10_600, eng.legs[1].target)
+    assert eng.all_filled and eng._stop_line() == eng.avg_cost * 0.95

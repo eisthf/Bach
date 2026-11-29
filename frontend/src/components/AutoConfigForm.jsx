@@ -121,6 +121,7 @@ export default function AutoConfigForm({ account, stock }) {
           <label className="cfg-row" title="분할 매수를 모두 마친 뒤부터 봅니다.">평단 −{pct('ulc_sl')}% 에서 손절
             <span className="muted">(분할 매수 완료 후)</span>
           </label>
+          <label className="cfg-row" title="0이면 위 평단 기준을 씁니다.">SC3: 3차 매수가 −{pct('ulc_sc3_sl_last')}% 에서 손절</label>
           {check('ulc_stop_requires_below_prev_close', '전일 종가 아래일 때만 손절')}
           {check('ulc_manual_on_stop', '자동 매도 없이 수동 매매로 인계')}
         </fieldset>

@@ -84,7 +84,7 @@ class AutoConfig(BaseModel):
     ulc_stop_requires_below_prev_close: bool = Field(
         False, description="손절 조건 강화: 현재가 ≤ 손절선 이고 동시에 현재가 < 전일 종가(X)일 때만 손절")
     ulc_sc3_sl_last: float = Field(
-        0.0, ge=0, le=0.5,
+        0.03, ge=0, le=0.5,
         description="SC3 손절선을 3차 매수가 × (1−값)으로(0이면 평단 × (1−ulc_sl))")
     ulc_sc3_tp_full: float = Field(
         0.0, ge=0, le=1.0, description="SC3 3차 매수 뒤 익절 비율(평단 대비, 0이면 ulc_tp)")
