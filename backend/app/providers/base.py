@@ -91,6 +91,13 @@ class DataProvider(ABC):
         """
         return None
 
+    def expected_probe(self, code: str) -> dict | None:
+        """확인용: 예상체결가를 줄 수 있는 다른 경로(키움 ka10007·ka10095·실시간 0H)의 원문.
+
+        주문 판단에는 쓰지 않는다 — 어느 경로가 장전 예상체결가를 주는지 로그로 가리는 용도. 없으면 None.
+        """
+        return None
+
     def integrated_code(self, code: str) -> str:
         """KRX+NXT 통합 시세(프리·애프터마켓 포함) 조회용 종목코드. 없으면 그대로."""
         return code

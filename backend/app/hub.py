@@ -107,6 +107,7 @@ class Hub:
         # 대금 양봉 매매: 여러 거래일에 걸친 별도 목록(상태머신·장 마감 초기화와 무관).
         from .big_candle_trade import CandleTradeManager
         self.candle_trades = CandleTradeManager(self)
+        self._probe_tasks: set = set()  # 예상체결가 확인 조회(주문과 무관) — 작업 참조 유지
         # 수동 매매: 어떤 자동매매에서든 사람이 넘겨받은 종목 + 직접 사고파는 종목.
         from .manual_trade import ManualTradeManager
         self.manual_trades = ManualTradeManager(self)
@@ -1144,6 +1145,10 @@ class Hub:
             quote = await asyncio.to_thread(self.data.auction_quote, code)
         except Exception as exc:  # noqa: BLE001
             return give_up("failed", f"예상체결가 조회 실패({type(exc).__name__})")
+        finally:
+            # ka10001 조회 뒤에 다른 경로(ka10007·ka10095·0H)도 같은 시각에 원문을 남긴다. 주문 판단과
+            # 무관하고, 주문은 REST 게이트에서 우선이라 이 조회가 단일가 주문을 늦추지 않는다.
+            self._spawn_expected_probe(code)
         if quote is None:
             return give_up("failed", "예상체결가 조회 응답 없음")
         exp = float(quote.get("expected") or 0)
@@ -1181,6 +1186,22 @@ class Hub:
         if stock.machine.state != TradeState.MONITOR:
             await self._cancel_auction_rest(stock, "PUSH")  # 주문하는 사이 PUSH 됐다
         self.broadcast_status(code)
+
+    def _spawn_expected_probe(self, code: str) -> None:
+        task = asyncio.create_task(self._log_expected_probe(code))
+        self._probe_tasks.add(task)
+        task.add_done_callback(self._probe_tasks.discard)
+
+    async def _log_expected_probe(self, code: str) -> None:
+        """확인용: 예상체결가 다른 경로 원문 기록(event ``auction_probe``)."""
+        try:
+            probe = await asyncio.to_thread(self.data.expected_probe, code)
+        except Exception as exc:  # noqa: BLE001
+            probe = {"error": type(exc).__name__}
+        if probe is None:
+            return
+        self._log(f"[{code}] 예상체결가 다른 경로 확인(ka10007·ka10095·실시간 0H) — 주문과 무관",
+                  event="auction_probe", code=code, probe=probe)
 
     async def _cancel_auction_rest(self, stock: Stock, why: str) -> None:
         """시가 단일가 1차의 못 산 잔량을 취소한다(kt10003, 잔량 전부)."""

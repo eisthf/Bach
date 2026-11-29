@@ -132,6 +132,8 @@ async def test_fill_event_routed_to_engine(mock_hub):
     """00 체결 이벤트가 자동매매 중인 엔진의 평단을 확정한다 (95fd355)."""
     hub, mgr, clock = mock_hub
     stock = _to_auto(hub, clock, "005930", "삼성전자")
+    # 데모 [장 시작]은 시가 단일가 1차를 흉내 내 미리 산다(97da3a9) — 그 물량이 평단에 섞이지 않게 끈다.
+    stock.config = plain_config(ulc_first_buy_auction=False)
     await hub.apply_market_open()
     await asyncio.gather(*(s.setup_task for s in hub.stocks.values() if s.setup_task))
 

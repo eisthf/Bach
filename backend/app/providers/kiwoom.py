@@ -66,6 +66,14 @@ OPEN_DIAG_FIELDS = ("10", "16", "15", "20", "290", "9081")
 # 셋업 시간 초과). 장전 틱은 체결시간 09:00:00 이전·세션 구분(290)으로도 걸러진다.
 OPEN_CLOCK_TOLERANCE_SEC = 3
 
+# 실시간 0H(주식예상체결) — 확인용. ka10001이 장전 단일가에 예상체결가를 비워 주므로(2026-11-24~28)
+# WS로는 오는지 본다. 운영 구독(grp 1: 0B·00)과 다른 그룹으로 등록해 0H 등록이 거부돼도 0B가
+# 흔들리지 않게 한다. 값은 늘 최신만 들고, 이벤트 로그는 장전 구간에 종목별 첫 수신 + 30초마다만.
+EXPECTED_GRP = "2"
+EXPECTED_LOG_START = dtime(8, 25)
+EXPECTED_LOG_END = dtime(9, 1)
+EXPECTED_LOG_EVERY_SEC = 30
+
 
 def _open_rejections(v: dict, open_: float, now) -> list[str]:
     """0B 틱이 당일 KRX 정규장 시가로 검증되지 못한 사유. 빈 목록이면 통과."""
@@ -147,6 +155,8 @@ class KiwoomDataProvider(DataProvider):
         self._subscribed: set[str] = set()       # 구독 중인 종목코드
         self._ws = None                           # 활성 websocket(없으면 None)
         self._ws_task: Optional[asyncio.Task] = None
+        self._expected_ws: Dict[str, dict] = {}   # 0H 최신값: code -> {fields, received, count, day}
+        self._expected_logged: Dict[str, float] = {}  # code -> 마지막 기록 monotonic
         # 주문체결(00) 이벤트 콜백. Hub가 설정한다. fill dict 또는 None(전체 갱신).
         self.on_order_fill: Optional[Callable[[Optional[dict]], None]] = None
 
@@ -418,6 +428,17 @@ class KiwoomDataProvider(DataProvider):
     def auction_quote(self, code: str) -> Optional[dict]:
         return self._call(kw.fetch_auction_quote, code, mock=self._mock)
 
+    def expected_probe(self, code: str) -> Optional[dict]:
+        """확인용: ka10007·ka10095 예상체결 필드 원문 + 실시간 0H 최신값. 주문 판단에 쓰지 않는다."""
+        rest = self._call(kw.fetch_expected_probe, code, mock=self._mock)
+        return {**(rest or {}), "ws_0H": self.expected_ws(code)}
+
+    def expected_ws(self, code: str) -> Optional[dict]:
+        last = self._expected_ws.get(code)
+        if not last or last["day"] != _today():
+            return None
+        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in last.items() if k != "day"}
+
     def last_price(self, code: str) -> Optional[float]:
         """현재가(ka10007) — 시간외 체결까지 반영된 마지막 거래 가격."""
         quote = self._call(kw.fetch_quote, code, mock=self._mock)
@@ -535,6 +556,9 @@ class KiwoomDataProvider(DataProvider):
             return
         try:
             await ws.send(json.dumps(self._registration()))
+            expected = self._expected_registration()
+            if expected:
+                await ws.send(json.dumps(expected))
         except Exception:  # noqa: BLE001
             pass  # 다음 재연결 시 일괄 등록됨
 
@@ -543,6 +567,13 @@ class KiwoomDataProvider(DataProvider):
         if self._subscribed:
             data.insert(0, {"item": list(self._subscribed), "type": ["0B"]})
         return {"trnm": "REG", "grp_no": "1", "refresh": "1", "data": data}
+
+    def _expected_registration(self) -> Optional[dict]:
+        """0H(예상체결)는 따로 grp 2로 — 구독 종목이 없으면 보내지 않는다(빈 item 등록 회피)."""
+        if not self._subscribed:
+            return None
+        return {"trnm": "REG", "grp_no": EXPECTED_GRP, "refresh": "1",
+                "data": [{"item": sorted(self._subscribed), "type": ["0H"]}]}
 
     async def _run_ws(self) -> None:
         """앱키당 1개만 허용되는 실시간 소켓. 전 종목을 한 연결로 멀티플렉싱."""
@@ -572,6 +603,9 @@ class KiwoomDataProvider(DataProvider):
                             self._ws_token = token
                             # 현재 구독 중인 전 종목(0B) + 주문체결(00)을 한 번에 등록
                             await ws.send(json.dumps(self._registration()))
+                            expected = self._expected_registration()
+                            if expected:
+                                await ws.send(json.dumps(expected))
                             self._ws_state = "connected"
                             logger.info("WS 등록 0B=%s + 00(주문체결)",
                                         ", ".join(self._subscribed) or "(없음)")
@@ -580,6 +614,8 @@ class KiwoomDataProvider(DataProvider):
                                 self.on_order_fill(None)
                         elif trnm == "PING":
                             await ws.send(raw)  # echo (keepalive)
+                        elif trnm in ("REG", "REMOVE"):
+                            self._on_reg_response(msg)
                         elif trnm == "REAL":
                             self._dispatch_real(msg, received_ns)
             except asyncio.CancelledError:
@@ -602,6 +638,12 @@ class KiwoomDataProvider(DataProvider):
             dtype = d.get("type")
             if dtype == "00":
                 self._handle_fill(d.get("values", {}))
+                continue
+            if dtype == "0H":
+                try:
+                    self._handle_expected(d.get("item") or "", d.get("values", {}))
+                except Exception:  # 확인용 기록이 시세 처리를 막지 않게 격리
+                    logger.exception("0H 처리 실패")
                 continue
             if dtype != "0B":
                 continue
@@ -650,6 +692,38 @@ class KiwoomDataProvider(DataProvider):
                     q.put_nowait(tick)
                 except asyncio.QueueFull:
                     pass  # 소비가 느리면 최신 틱 일부 드롭(허용)
+
+    def _on_reg_response(self, msg: dict) -> None:
+        """REG/REMOVE 응답. 거부만 이벤트 로그에 남긴다(0H 등록이 거부되는지 보려고)."""
+        if str(msg.get("return_code", "0")) in ("0", ""):
+            return
+        record_event(f"키움 WS {msg.get('trnm')} 거부: {msg.get('return_msg')}",
+                     event="ws_reg_error", account=getattr(self._auth, "account", ""),
+                     trnm=msg.get("trnm"), return_code=msg.get("return_code"),
+                     return_msg=msg.get("return_msg"))
+
+    def _handle_expected(self, code: str, v: dict) -> None:
+        """0H(주식예상체결) 최신값 보관 + 장전 구간에 종목별 첫 수신·30초마다 원문 기록."""
+        if not code:
+            return
+        now = now_kst()
+        today = now.strftime("%Y%m%d")
+        last = self._expected_ws.get(code)
+        count = last["count"] + 1 if last and last["day"] == today else 1
+        fields = {k: v.get(k) for k in ("20", "10", "11", "12", "15", "13", "25") if k in v}
+        self._expected_ws[code] = {"day": today, "received": now.strftime("%H:%M:%S.%f")[:-3],
+                                   "count": count, "price": kw.parse_price(v.get("10")), "fields": fields}
+        if now.weekday() >= 5 or not (EXPECTED_LOG_START <= now.time() <= EXPECTED_LOG_END):
+            return
+        mono = time.monotonic()
+        prev = self._expected_logged.get(code)
+        if count > 1 and prev is not None and mono - prev < EXPECTED_LOG_EVERY_SEC:
+            return
+        self._expected_logged[code] = mono
+        record_event(f"[{code}] 실시간 예상체결(0H) {kw.parse_price(v.get('10')):,.0f}원 "
+                     f"(오늘 {count}번째 수신)",
+                     event="expected_0h", account=getattr(self._auth, "account", ""), code=code,
+                     count=count, fields=fields)
 
     def _handle_fill(self, v: dict) -> None:
         """00(주문체결) → 체결분만 골라 콜백 통지(평단/보유는 Hub가 계좌로 갱신)."""

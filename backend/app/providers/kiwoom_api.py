@@ -28,6 +28,9 @@
    반영된다. 정규장 종가는 분봉의 15:30 봉(종가 단일가)이다. 거래소별 코드는
    ``338220``(KRX) / ``338220_NX``(NXT, 08:00 프리마켓부터) / ``338220_AL``(통합,
    거래량 합산)이고, 순위 API는 ``stex_tp``(1 KRX, 2 NXT, 3 통합)로 고른다.
+9. **장전 단일가 예상체결가가 REST에 없다** (2026-11-23~28 확인) — 08:40·08:59:40에 ka10001
+   ``exp_cntr_pric``는 빈 값, 08:40의 ka10007·ka10095는 ``-0``(ka10007 예상 매도·매수 호가만
+   NXT 값). 08:59:40의 ka10007·ka10095와 실시간 0H(주식예상체결)는 확인 중 — ``auction_probe``·``expected_0h`` 이벤트 로그 참고.
 """
 from __future__ import annotations
 
@@ -316,6 +319,47 @@ def fetch_auction_quote(token: str, code: str, mock: bool = False) -> Optional[d
             "expected": parse_price(data.get("exp_cntr_pric")),
             "expected_qty": parse_int(data.get("exp_cntr_qty")),
             "raw": data}
+
+
+# 예상체결가 후보 조회에서 남길 필드(응답 원문 전체는 너무 길다).
+_PROBE_KEYS = ("return_code", "return_msg", "tm", "cur_prc", "base_pric", "exp_cntr_pric", "exp_cntr_qty",
+               "exp_sel_pri_bid", "exp_buy_pri_bid", "exp_cntr_tm")
+
+
+def _probe_fields(data: dict) -> dict:
+    out = {k: data.get(k) for k in _PROBE_KEYS if k in data}
+    out.update({k: v for k, v in data.items() if k.startswith("exp_") and k not in out})
+    return out
+
+
+def fetch_expected_probe(token: str, code: str, mock: bool = False) -> dict:
+    """ka10007(시세표성정보)·ka10095(관심종목정보)의 예상체결 관련 필드 원문 — 확인용.
+
+    ka10001이 장전 단일가에 예상체결가를 비워 준다(2026-11-24~28 8건 전부). 같은 시각에 다른 두
+    API는 값을 주는지 원문으로 남겨 가린다. 주문 판단에는 쓰지 않는다. API마다 실패를 따로 담는다.
+    """
+    out: dict = {}
+    for api, path, body in (("ka10007", "mrkcond", {"stk_cd": code}),
+                            ("ka10095", "stkinfo", {"stk_cd": code})):
+        headers = {"Content-Type": "application/json;charset=UTF-8",
+                   "authorization": f"Bearer {token}", "api-id": api}
+        try:
+            resp = _post(f"{rest_host(mock)}/api/dostk/{path}", headers, body, timeout=10, retries=1)
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — 확인용 조회라 실패도 기록만
+            out[api] = {"error": type(exc).__name__}
+            continue
+        if not isinstance(data, dict):
+            out[api] = {"http_status": resp.status_code, "body": str(data)[:500]}
+            continue
+        if api == "ka10095":
+            rows = data.get("atn_stk_infr") or []
+            row = rows[0] if rows and isinstance(rows[0], dict) else {}
+            out[api] = {"http_status": resp.status_code, "return_code": data.get("return_code"),
+                        "return_msg": data.get("return_msg"), **_probe_fields(row)}
+        else:
+            out[api] = {"http_status": resp.status_code, **_probe_fields(data)}
+    return out
 
 
 def fetch_ask3(token: str, code: str, mock: bool = False) -> float:
