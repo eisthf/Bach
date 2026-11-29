@@ -40,7 +40,8 @@ class Phase(str, Enum):
 
 # 매매를 되짚을 때 필요한 청산 설정. 종목마다 다를 수 있어 자동매매 시작 로그와 주문 태그에 남긴다.
 EXIT_KEYS = ("ulc_tp", "ulc_sl", "ulc_manual_on_stop", "ulc_stop_requires_below_prev_close",
-             "ulc_trailing", "ulc_t", "ulc_g")
+             "ulc_trailing", "ulc_t", "ulc_g", "ulc_sc3_sl_last", "ulc_sc3_tp_full",
+             "ulc_sc3_tp", "ulc_sc3_tp_all")
 
 
 def exit_settings(config) -> dict:
@@ -56,9 +57,19 @@ def describe_exit(s: dict) -> str:
         stop += "(전일 종가 이하일 때만)"
     if s.get("ulc_manual_on_stop"):
         stop += "(자동매도 없이 수동 인계)"
-    parts = [stop, f"익절 +{pct(s['ulc_tp'])}"]
+    if s.get("ulc_sc3_sl_last"):
+        stop += f"(SC3는 3차가 −{pct(s['ulc_sc3_sl_last'])})"
+    tp = f"익절 +{pct(s['ulc_tp'])}"
+    if s.get("ulc_sc3_tp"):
+        tp += f"(SC3 +{pct(s['ulc_sc3_tp'])})"
+    if s.get("ulc_sc3_tp_full"):
+        tp += f"(SC3 3차 뒤 +{pct(s['ulc_sc3_tp_full'])})"
+    parts = [stop, tp]
     if s.get("ulc_trailing"):
-        parts.append(f"트레일링 −{pct(s['ulc_t'])}·보장 +{pct(s['ulc_g'])}")
+        trail = f"트레일링 −{pct(s['ulc_t'])}·보장 +{pct(s['ulc_g'])}"
+        if s.get("ulc_sc3_tp_all"):
+            trail += "(SC3는 전량 익절)"
+        parts.append(trail)
     else:
         parts.append("트레일링 끔")
     return " · ".join(parts)
@@ -284,8 +295,8 @@ class UlcEngine:
         c = self.config
         held = self.shares > 0 and self.avg_cost > 0
         return {
-            "tp": self.avg_cost * (1 + c.ulc_tp) if held and self.phase != Phase.TRAILING else None,
-            "stop": self.avg_cost * (1 - c.ulc_sl) if held else None,
+            "tp": self._tp_line() if held and self.phase != Phase.TRAILING else None,
+            "stop": self._stop_line() if held else None,
             "stop_active": held and self.all_filled,
             "guarantee": self.avg_cost * (1 + c.ulc_g) if held and self.phase == Phase.TRAILING else None,
         }
@@ -651,8 +662,8 @@ class UlcEngine:
             if stop_active and self._stop_hit(price):
                 await self._handle_stop(sell_fn, "손절")
                 return
-            if price >= self.avg_cost * (1 + c.ulc_tp):
-                if c.ulc_trailing:
+            if price >= self._tp_line():
+                if self._tp_half():
                     # 반익절 수량도 추정치가 아닌 실보유에서 계산한다.
                     await self._sync_from_account()
                     half = self.shares // 2
@@ -702,7 +713,7 @@ class UlcEngine:
                      for i, leg in enumerate(self.legs, 1)],
             "shares": self.shares, "avg_cost": self.avg_cost if held else 0.0,
             "take_profit": lv["tp"],
-            "take_profit_half": bool(c.ulc_trailing),
+            "take_profit_half": self._tp_half(),
             "stop": lv["stop"],
             "stop_active": lv["stop_active"],
             "guarantee": lv["guarantee"],
@@ -766,6 +777,37 @@ class UlcEngine:
         self._bar_close = None
 
     # ------------------------------------------------------------------
+    def _sc3_full(self) -> bool:
+        return self.scenario == 3 and len(self.legs) == 3 and self.all_filled
+
+    def _tp_half(self) -> bool:
+        """익절 때 절반 매도 후 트레일링인가. SC3는 ``ulc_sc3_tp_all`` 이면 전량 매도 —
+        2026-09~11 SC3 62건 백테스트에서 절반+고점 −2% 트레일링이 전량 매도보다 못했다."""
+        c = self.config
+        return bool(c.ulc_trailing) and not (self.scenario == 3 and c.ulc_sc3_tp_all)
+
+    def _tp_line(self) -> float:
+        """익절선 = 평단 × (1+ulc_tp). SC3는 ``ulc_sc3_tp`` 가 있으면 그 비율, 3차 매수 뒤엔
+        ``ulc_sc3_tp_full`` 이 있으면 그 비율이 우선."""
+        c = self.config
+        if c.ulc_sc3_tp_full and self._sc3_full():
+            ratio = c.ulc_sc3_tp_full
+        elif c.ulc_sc3_tp and self.scenario == 3:
+            ratio = c.ulc_sc3_tp
+        else:
+            ratio = c.ulc_tp
+        return self.avg_cost * (1 + ratio)
+
+    def _stop_line(self) -> float:
+        """손절선 = 평단 × (1−ulc_sl). SC3 3차 매수 뒤엔 ``ulc_sc3_sl_last`` 가 있으면
+        3차 매수가(그 차수 체결 평균, 체결이 없으면 목표가) × (1−값)."""
+        c = self.config
+        if c.ulc_sc3_sl_last and self._sc3_full():
+            leg = self.legs[2]
+            base = leg.spent / leg.bought if leg.bought else leg.target
+            return base * (1 - c.ulc_sc3_sl_last)
+        return self.avg_cost * (1 - c.ulc_sl)
+
     def _stop_hit(self, price: float) -> bool:
         """손절 조건 성립 여부.
 
@@ -773,7 +815,7 @@ class UlcEngine:
         ``ulc_stop_requires_below_prev_close``: 위 조건과 **동시에** 현재가 <
         전일 종가(X)여야 손절한다(AND). 손절선 아래라도 X 이상이면 보유한다.
         """
-        stop_line = self.avg_cost * (1 - self.config.ulc_sl)
+        stop_line = self._stop_line()
         if price > stop_line:
             return False
         if self.config.ulc_stop_requires_below_prev_close and price >= self.x:

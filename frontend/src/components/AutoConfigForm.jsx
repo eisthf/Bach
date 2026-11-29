@@ -106,7 +106,11 @@ export default function AutoConfigForm({ account, stock }) {
         <fieldset>
           <legend>익절</legend>
           <label className="cfg-row">평단 +{pct('ulc_tp')}% 에서 {cfg.ulc_trailing ? '절반 익절' : '전량 익절'}</label>
+          <label className="cfg-row" title="0이면 위 익절 비율을 씁니다.">SC3: 평단 +{pct('ulc_sc3_tp')}% 에서 익절</label>
           {check('ulc_trailing', '절반 익절 후 나머지 트레일링')}
+          <div className={`cfg-sub${trailingOff ? ' off' : ''}`}>
+            {check('ulc_sc3_tp_all', 'SC3는 절반 없이 전량 익절', 'SC3(갭 큰 날)는 트레일링 없이 익절가에서 전량 매도합니다.')}
+          </div>
           <label className={`cfg-row cfg-sub${trailingOff ? ' off' : ''}`}>트레일링: 고점 −{pct('ulc_t', { disabled: trailingOff })}% 에서 매도</label>
           <label className={`cfg-row cfg-sub${trailingOff ? ' off' : ''}`}>보장 익절: 평단 +{pct('ulc_g', { disabled: trailingOff })}% 에서 전량</label>
           <div className="cfg-note muted">상한가에 닿으면 전량 매도</div>

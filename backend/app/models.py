@@ -83,11 +83,20 @@ class AutoConfig(BaseModel):
         False, description="분할매수 완료 후 손절선 도달 시 자동매도 없이 수동 인계")
     ulc_stop_requires_below_prev_close: bool = Field(
         False, description="손절 조건 강화: 현재가 ≤ 손절선 이고 동시에 현재가 < 전일 종가(X)일 때만 손절")
+    ulc_sc3_sl_last: float = Field(
+        0.0, ge=0, le=0.5,
+        description="SC3 손절선을 3차 매수가 × (1−값)으로(0이면 평단 × (1−ulc_sl))")
+    ulc_sc3_tp_full: float = Field(
+        0.0, ge=0, le=1.0, description="SC3 3차 매수 뒤 익절 비율(평단 대비, 0이면 ulc_tp)")
 
     # 트레일링 스탑
     ulc_trailing: bool = Field(True, description="트레일링 스탑 활성화")
     ulc_t: float = Field(0.02, description="trail_max 대비 하락 청산 비율")
     ulc_g: float = Field(0.15, description="평단 대비 보장 익절 비율")
+    ulc_sc3_tp: float = Field(
+        0.02, ge=0, le=1.0, description="SC3 익절 비율(평단 대비, 0이면 ulc_tp)")
+    ulc_sc3_tp_all: bool = Field(
+        True, description="SC3는 익절 때 절반·트레일링 없이 전량 매도(ulc_trailing 무시)")
 
     # 실행 모드
     ulc_first_buy_only: bool = Field(False, description="1차 매수만 실행")
