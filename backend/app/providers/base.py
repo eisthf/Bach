@@ -91,6 +91,11 @@ class DataProvider(ABC):
         """
         return None
 
+    def auction_expected(self, code: str) -> float | None:
+        """장 시작 단일가 예상체결가(실시간 값). 지금 믿을 만한 값이 없으면 None — 호출측이
+        ``auction_quote`` 의 ``expected`` 로 대신한다."""
+        return None
+
     def expected_probe(self, code: str) -> dict | None:
         """확인용: 예상체결가를 줄 수 있는 다른 경로(키움 ka10007·ka10095·실시간 0H)의 원문.
 

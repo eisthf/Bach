@@ -73,6 +73,8 @@ EXPECTED_GRP = "2"
 EXPECTED_LOG_START = dtime(8, 25)
 EXPECTED_LOG_END = dtime(9, 1)
 EXPECTED_LOG_EVERY_SEC = 30
+# 시가 단일가 1차가 쓰는 0H 예상체결가의 유효 시간. 장전 마지막 몇 분은 초마다 들어온다.
+EXPECTED_FRESH_SEC = 15
 
 
 def _open_rejections(v: dict, open_: float, now) -> list[str]:
@@ -437,7 +439,17 @@ class KiwoomDataProvider(DataProvider):
         last = self._expected_ws.get(code)
         if not last or last["day"] != _today():
             return None
-        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in last.items() if k != "day"}
+        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in last.items() if k not in ("day", "at")}
+
+    def auction_expected(self, code: str) -> Optional[float]:
+        """실시간 0H(주식예상체결) 최신 예상체결가. 오늘 받은 값이 ``EXPECTED_FRESH_SEC`` 안일 때만.
+
+        ka10001 ``exp_cntr_pric`` 는 장전에 늘 빈 값이라(함정 9) 시가 단일가 1차는 이 값을 쓴다.
+        """
+        last = self._expected_ws.get(code)
+        if not last or last["day"] != _today() or time.monotonic() - last.get("at", 0) > EXPECTED_FRESH_SEC:
+            return None
+        return last["price"] or None
 
     def last_price(self, code: str) -> Optional[float]:
         """현재가(ka10007) — 시간외 체결까지 반영된 마지막 거래 가격."""
@@ -711,7 +723,8 @@ class KiwoomDataProvider(DataProvider):
         last = self._expected_ws.get(code)
         count = last["count"] + 1 if last and last["day"] == today else 1
         fields = {k: v.get(k) for k in ("20", "10", "11", "12", "15", "13", "25") if k in v}
-        self._expected_ws[code] = {"day": today, "received": now.strftime("%H:%M:%S.%f")[:-3],
+        self._expected_ws[code] = {"day": today, "at": time.monotonic(),
+                                   "received": now.strftime("%H:%M:%S.%f")[:-3],
                                    "count": count, "price": kw.parse_price(v.get("10")), "fields": fields}
         if now.weekday() >= 5 or not (EXPECTED_LOG_START <= now.time() <= EXPECTED_LOG_END):
             return

@@ -247,6 +247,10 @@ class MockDataProvider(DataProvider):
         return {"base": base, "upper": upper_limit(base), "price": price,
                 "expected": price, "expected_qty": 0}
 
+    def auction_expected(self, code: str) -> float | None:
+        q = self.auction_quote(code)
+        return q["expected"] if q else None
+
     # -- 틱 시뮬 -----------------------------------------------------------
     def last_tick(self, code: str) -> Tick | None:
         return self._last_tick.get(code)

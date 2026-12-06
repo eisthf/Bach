@@ -41,6 +41,19 @@ from .strategy.ulc import Phase, UlcEngine, describe_exit, exit_settings
 from .timing import order_trace, durations
 
 
+def auction_boundary(cfg, gap: float) -> Optional[float]:
+    """시가 단일가 1차: 예상 갭이 시나리오·진입 경계 ± ``ulc_auction_margin`` 안이면 그 경계, 아니면 None.
+
+    경계 = SC1/SC2(``ulc_p``)·SC2/SC3(``ulc_p1``)·갭 상한(``ulc_w``), 하락 시가를 막으면 0도.
+    """
+    m = cfg.ulc_auction_margin
+    if not m:
+        return None
+    bounds = [cfg.ulc_p, cfg.ulc_p1, cfg.ulc_w] + ([] if cfg.ulc_allow_lower_open else [0.0])
+    near = [b for b in bounds if abs(gap - b) < m]
+    return min(near, key=lambda b: abs(gap - b)) if near else None
+
+
 @dataclass
 class Stock:
     code: str
@@ -1156,10 +1169,18 @@ class Hub:
             self._spawn_expected_probe(code)
         if quote is None:
             return give_up("failed", "예상체결가 조회 응답 없음")
-        exp = float(quote.get("expected") or 0)
+        # 예상체결가는 실시간 0H(키움)를 쓴다 — ka10001 exp_cntr_pric 는 장전에 늘 빈 값이다.
+        live = self.data.auction_expected(code)
+        exp = float(live or quote.get("expected") or 0)
         upper = float(quote.get("upper") or 0)
         if not x or exp <= 0 or upper <= 0:
             return give_up("skipped", f"예상체결가·상한가 없음(X={x}, 예상가={exp:g}, 상한가={upper:g})")
+        near = auction_boundary(stock.config, exp / float(x) - 1)
+        if near is not None:
+            # 시가 확정은 랜덤엔드·VI로 09:00 뒤로 밀리고 그동안 예상가가 1~2%p 움직인다 — 경계 근처면
+            # 실제 시가로 시나리오·진입이 뒤집힐 수 있어 단일가에 걸지 않는다.
+            return give_up("skipped", f"예상가 {exp:,.0f}(X {float(x):,.0f} 대비 {(exp / float(x) - 1) * 100:+.1f}%)가 "
+                                      f"경계 {near * 100:g}% ±{stock.config.ulc_auction_margin * 100:g}%p 안")
         probe = UlcEngine(code=code, config=stock.config, x=float(x), z=exp, log=lambda _m: None)
         probe.setup()
         if probe.phase != Phase.ACCUMULATING:

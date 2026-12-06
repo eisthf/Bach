@@ -101,11 +101,13 @@ def _monitor(hub, code="005930"):
     return stock
 
 
-def _stub(hub, expected=10_300.0, x=X, upper=13_000.0):
+def _stub(hub, expected=10_200.0, x=X, upper=13_000.0, live="same"):
+    """live: 실시간 0H 예상가(기본 expected 와 같음, None 이면 0H 없음 → ka10001 expected)."""
     orders, cancels = [], []
     hub.data.prev_close = lambda code: x
     hub.data.auction_quote = lambda code: {"base": x, "upper": upper, "price": x,
                                            "expected": expected, "expected_qty": 0}
+    hub.data.auction_expected = lambda code: expected if live == "same" else live
 
     def buy_limit(code, qty, price, ioc=False):
         orders.append((qty, price, ioc))
@@ -124,9 +126,9 @@ def _stub(hub, expected=10_300.0, x=X, upper=13_000.0):
 async def test_auction_order_uses_expected_qty_and_upper_limit(mock_hub):
     hub, _, clock = mock_hub
     stock = _monitor(hub)
-    orders, _ = _stub(hub, expected=10_300.0)                # +3% → SC1, 1차 50만 원
+    orders, _ = _stub(hub, expected=10_200.0)                # +2% → SC1, 1차 50만 원
     await hub._auction_order(stock)
-    assert orders == [(500_000 // 10_300, 13_000.0, False)]  # 수량 = 금액 ÷ 예상가, 가격 = 상한가(일반 지정가)
+    assert orders == [(500_000 // 10_200, 13_000.0, False)]  # 수량 = 금액 ÷ 예상가, 가격 = 상한가(일반 지정가)
     rec = stock.auction
     assert rec["status"] == "sent" and rec["order_no"] == "A1" and rec["scenario"] == 1
 
@@ -196,6 +198,7 @@ async def test_demo_market_open_emulates_auction_buy(mock_hub):
     if stock.task:
         stock.task.cancel()
     stock.machine.state = TradeState.MONITOR
+    stock.config.ulc_auction_margin = 0.0                    # 모의 시세 갭이 경계 근처여도 흉내 내게
     clock.open()
     await hub.apply_market_open()
     rec = stock.auction
@@ -218,3 +221,54 @@ async def test_option_off_keeps_open_buy(mock_hub):
     for t in [stock.setup_task]:
         if t:
             t.cancel()
+
+
+# -- 0H 예상가 · 경계 규칙 ---------------------------------------------------------
+async def test_auction_uses_live_0h_when_rest_expected_empty(mock_hub):
+    """ka10001 exp_cntr_pric 는 장전에 빈 값(0) — 실시간 0H 예상가로 주문한다."""
+    hub, _, clock = mock_hub
+    stock = _monitor(hub)
+    orders, _ = _stub(hub, expected=0.0, live=10_200.0)      # +2% → SC1, 1차 50만 원
+    await hub._auction_order(stock)
+    assert orders == [(49, 13_000.0, False)]                  # 500,000 ÷ 10,200
+    assert stock.auction["expected"] == 10_200.0
+
+
+async def test_auction_without_any_expected_is_skipped(mock_hub):
+    hub, _, clock = mock_hub
+    stock = _monitor(hub)
+    orders, _ = _stub(hub, expected=0.0, live=None)
+    await hub._auction_order(stock)
+    assert orders == [] and stock.auction["status"] == "skipped"
+
+
+async def test_auction_near_boundary_is_skipped(mock_hub):
+    """예상 갭 +6%(SC2) — 5%·7% 경계 ±2%p 안이라 개장 뒤 실제 시가로 판단."""
+    hub, mgr, clock = mock_hub
+    stock = _monitor(hub)
+    orders, _ = _stub(hub, expected=10_600.0)
+    await hub._auction_order(stock)
+    assert orders == [] and stock.auction["status"] == "skipped"
+    assert any("경계" in t for t in mgr.logs())
+
+
+async def test_auction_margin_zero_disables_boundary_rule(mock_hub):
+    hub, _, clock = mock_hub
+    stock = _monitor(hub)
+    stock.config = stock.config.model_copy(update={"ulc_auction_margin": 0.0})
+    orders, _ = _stub(hub, expected=10_600.0)
+    await hub._auction_order(stock)
+    assert len(orders) == 1
+
+
+def test_auction_boundary():
+    from app.hub import auction_boundary
+    from app.models import AutoConfig
+    c = AutoConfig()
+    assert auction_boundary(c, 0.01) is None                 # SC1 확실
+    assert auction_boundary(c, 0.10) is None                 # SC3 확실
+    assert auction_boundary(c, 0.04) == 0.05
+    assert auction_boundary(c, 0.075) == 0.07
+    assert auction_boundary(c, 0.14) == 0.15
+    assert auction_boundary(c, -0.01) is None                # 하락 시가 허용(기본)이면 0은 경계 아님
+    assert auction_boundary(c.model_copy(update={"ulc_allow_lower_open": False}), -0.01) == 0.0

@@ -63,7 +63,7 @@ export default function AutoConfigForm({ account, stock }) {
             시가 갭이 {pct('ulc_w')}% 이상이면 진입 안 함
           </label>
           {check('ulc_allow_lower_open', '시가가 전일 종가 아래여도 진입(SC1)')}
-          <label className="cfg-row" title="시가 단일가: 09:00 직전 예상체결가를 시가로 보고 진입·시나리오를 판단해, 1차 금액 ÷ 예상가 수량을 상한가 지정가로 냅니다. 단일가는 한 가격에 체결되므로 체결가 = 시가입니다. 못 산 잔량은 시가 확인 뒤 취소하고, 예상가가 없거나 진입 안 함 조건이면 개장 뒤 아래 방식으로 삽니다.">
+          <label className="cfg-row" title="시가 단일가: 09:00 직전 실시간 예상체결가(0H)를 시가로 보고 진입·시나리오를 판단해, 1차 금액 ÷ 예상가 수량을 상한가 지정가로 냅니다. 단일가는 한 가격에 체결되므로 체결가 = 시가입니다. 못 산 잔량은 시가 확인 뒤 취소하고, 예상가가 없거나 진입 안 함 조건·경계 근처면 개장 뒤 아래 방식으로 삽니다.">
             1차 매수 주문
             <select value={cfg.ulc_first_buy_auction ? 'auction' : 'open'} disabled={locked}
               onChange={(e) => setField('ulc_first_buy_auction', e.target.value === 'auction')}>
@@ -75,6 +75,11 @@ export default function AutoConfigForm({ account, stock }) {
             <label className="cfg-row cfg-sub">09:00
               <input type="number" min="3" max="120" step="1" value={cfg.ulc_auction_lead_sec ?? 20} disabled={locked}
                 onChange={(e) => setField('ulc_auction_lead_sec', e.target.value === '' ? '' : Number(e.target.value))} />초 전에 주문
+            </label>
+          )}
+          {cfg.ulc_first_buy_auction && (
+            <label className="cfg-row cfg-sub" title="시가 확정은 랜덤엔드·VI로 09:00 뒤로 밀리고 그동안 예상가가 움직입니다. 예상 갭이 시나리오 경계(SC1/SC2·SC2/SC3·갭 상한) ± 이 값 안이면 단일가에 걸지 않고 개장 뒤 실제 시가로 판단합니다. 0이면 끔.">
+              예상 갭이 경계 ±{pct('ulc_auction_margin')}%p 안이면 개장 뒤로
             </label>
           )}
           <label className="cfg-row cfg-sub">{cfg.ulc_first_buy_auction ? '못 내면 개장 뒤' : '개장 뒤 주문'}

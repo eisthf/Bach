@@ -103,6 +103,9 @@ class AutoConfig(BaseModel):
         True, description="1차 매수를 장 시작 단일가에 낸다(예상체결가로 수량, 상한가 지정가). "
                           "못 내면 개장 뒤 ulc_first_buy_ask3 방식")
     ulc_auction_lead_sec: int = Field(20, ge=3, le=120, description="시가 단일가 1차: 09:00 몇 초 전에 낼까")
+    ulc_auction_margin: float = Field(
+        0.02, ge=0, le=0.1,
+        description="시가 단일가 1차: 예상 갭이 시나리오 경계(0·p·p1·w) ± 이 값 안이면 내지 않고 개장 뒤 판단(0이면 끔)")
     use_3min_bar_timing: bool = Field(
         False, description="완성된 3분봉 종가가 확정될 때만 매매 조건 평가")
 

@@ -109,3 +109,16 @@ async def test_auction_logs_probe_without_changing_order(mock_hub):
     assert "auction_skip" in events                            # 주문 판단은 그대로(예상가 0 → 포기)
     probe = next(f for f in logged if f.get("event") == "auction_probe")
     assert probe["probe"]["ka10007"]["exp_cntr_pric"] == "-0"
+
+
+def test_auction_expected_uses_fresh_0h_only(monkeypatch):
+    """시가 단일가 1차 예상가 = 0H 최신값. 오래된 값(EXPECTED_FRESH_SEC 초과)·없는 종목은 None."""
+    provider, _ = _provider(monkeypatch, datetime(2026, 12, 1, 8, 59, 40))
+    assert provider.auction_expected("005930") is None
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(kp.time, "monotonic", lambda: clock["t"])
+    provider._dispatch_real({"data": [{"type": "0H", "item": "005930", "values": {"10": "+172000"}}]})
+    assert provider.auction_expected("005930") == 172_000
+    assert "at" not in provider.expected_ws("005930")
+    clock["t"] += kp.EXPECTED_FRESH_SEC + 1
+    assert provider.auction_expected("005930") is None
