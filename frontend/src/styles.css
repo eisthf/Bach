@@ -166,6 +166,12 @@ input:focus { outline: none; border-color: var(--accent); }
 .chip-phase-accumulating, .chip-phase-holding, .chip-phase-trailing {
   color: #fff; background: var(--green); border-color: var(--green);
 }
+/* 무상증자 매매 칩: 감시·매매 중(매수 대기·감시·갭상승)은 채운 꼬리표, 수동은 회색 */
+.chip-bonus-manual { color: var(--muted, #888); }
+.chip-bonus-auto { color: #fff; background: var(--green); border-color: var(--green); }
+.chip-bonus-waiting { color: #fff; background: #ef6c00; border-color: #ef6c00; }
+.chip-bonus-gap { color: #fff; background: #7b1fa2; border-color: #7b1fa2; }
+.stock-chip.off .chip-bonus-auto, .stock-chip.off .chip-bonus-waiting, .stock-chip.off .chip-bonus-gap { opacity: .75; }
 .chip-acc { font-size: 11px; font-weight: 600; opacity: .8; }
 /* 칩의 알림 표시: 카드를 숨겨도 알림이 있다는 건 보이게 */
 .chip-warn { font-size: 12px; line-height: 1; color: #f9a825; }

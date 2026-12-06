@@ -46,11 +46,12 @@ const todayIso = () => {
 const dayDiff = (a, b) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000)
 
 // 카드 상태. 매수 대기 > 갭상승 대기 > 자동 감시(손절·익절 켜짐) > 수동.
+// short: 종목 칩 꼬리표(감시·매매 중인 종목이 '수동'과 한눈에 구별되게).
 function cardMode(item, job) {
-  if (job && ['waiting', 'ordering'].includes(job.status)) return { key: 'waiting', label: '매수 대기' }
-  if (job?.gap) return { key: 'gap', label: '갭상승 대기' }
-  if (item.exits?.stop?.enabled || item.exits?.take_profit?.enabled) return { key: 'auto', label: '자동 감시' }
-  return { key: 'manual', label: '수동' }
+  if (job && ['waiting', 'ordering'].includes(job.status)) return { key: 'waiting', label: '매수 대기', short: '매수 대기' }
+  if (job?.gap) return { key: 'gap', label: '갭상승 대기', short: '갭상승' }
+  if (item.exits?.stop?.enabled || item.exits?.take_profit?.enabled) return { key: 'auto', label: '자동 감시', short: '감시' }
+  return { key: 'manual', label: '수동', short: '수동' }
 }
 
 export default function BonusTradePage() {
@@ -88,7 +89,8 @@ export default function BonusTradePage() {
       <JobList accounts={accounts.filter(visible)} bonus={bonus} />
       <AccountViewFilter accounts={accounts} rows={rows} view={view} choose={choose} />
       <ManualChipBar rows={inView} isHidden={isHidden} toggle={toggle} solo={solo}
-        showAccount={accounts.length > 1} tag="무상" />
+        showAccount={accounts.length > 1} tag="무상"
+        stateOf={(account, item) => cardMode(item, (bonus[account.id]?.jobs || []).find((j) => j.code === item.code))} />
       {rows.length > 0 && inView.length === 0 && (
         <div className="screener-empty">이 계좌에는 종목이 없습니다.</div>
       )}

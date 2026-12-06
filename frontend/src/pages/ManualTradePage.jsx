@@ -139,25 +139,27 @@ function ManualAddForm({ accounts }) {
   )
 }
 
-export function ManualChipBar({ rows, isHidden, toggle, solo, showAccount, tag = '수동' }) {
+// stateOf(account, item) → {key, short, label}: 칩 꼬리표를 종목 상태별로 바꾼다(무상증자 화면). 없으면 tag 고정.
+export function ManualChipBar({ rows, isHidden, toggle, solo, showAccount, tag = '수동', stateOf }) {
   if (rows.length === 0) return null
   return (
     <div className="chip-bar trade-chip-bar">
       {rows.map(({ account, item }) => {
         const off = isHidden(account, item)
         const qty = item.position?.quantity || 0
+        const st = stateOf ? stateOf(account, item) : null
         return (
           <button
             key={`${account.id}:${item.code}`}
             className={`stock-chip ${off ? 'off' : 'on'}`}
             {...longPress(() => solo(rows, account, item), () => toggle(account, item))}
             aria-pressed={!off}
-            title={`${showAccount ? `${account.label} · ` : ''}${ORIGINS[item.origin] || item.origin} · `
+            title={`${showAccount ? `${account.label} · ` : ''}${st ? st.label : (ORIGINS[item.origin] || item.origin)} · `
               + `${off ? '클릭하면 카드 표시' : '클릭하면 카드 숨김'} · 길게 누르면 이 종목만` + (item.notice ? `
 ⚠️ ${item.notice}` : '')}
           >
             {item.notice && <span className="chip-warn" aria-label="알림 있음">⚠</span>}
-            <span className="chip-state chip-state-manual">{tag}</span>
+            <span className={`chip-state ${st ? `chip-bonus-${st.key}` : 'chip-state-manual'}`}>{st ? st.short : tag}</span>
             {showAccount && <span className="chip-acc">{account.label}</span>}
             {item.name || item.code}
             {qty > 0 && <span className="chip-qty" title="계좌 보유 수량">{fmt(qty)}주</span>}
