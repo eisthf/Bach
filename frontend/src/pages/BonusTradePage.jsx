@@ -229,7 +229,7 @@ function BonusSettingsForm({ account, state }) {
         <label className={`bonus-switch ${draft.enabled ? 'on' : ''}`}>
           <input type="checkbox" checked={!!draft.enabled} disabled={busy}
             onChange={(e) => toggleEnabled(e.target.checked)} />
-          자동 매수 {draft.enabled ? '켜짐' : '꺼짐'}
+          자동 매수 {draft.enabled ? (draft.register_only ? '켜짐 · 등록만' : '켜짐') : '꺼짐'}
         </label>
       </div>
       <div className="bonus-fields">
@@ -286,6 +286,10 @@ function BonusSettingsForm({ account, state }) {
         <label className="checkfield">
           <input type="checkbox" checked={!!draft.include_paid} onChange={(e) => set({ include_paid: e.target.checked })} />
           유무상증자도 매수
+        </label>
+        <label className="checkfield" title="켜면 새 무상증자 공시는 사지 않고 '수동' 카드로 목록에 올리기만 합니다. 이미 매수 대기·자동 감시 중인 종목은 그대로 진행합니다.">
+          <input type="checkbox" checked={!!draft.register_only} onChange={(e) => set({ register_only: e.target.checked })} />
+          새 공시는 등록만(매수 안 함)
         </label>
         <details className="bonus-adv">
           <summary>시각</summary>

@@ -526,6 +526,7 @@ class BonusSettings:
     skip_above_pct: float = 0.0      # >0: (장중 공시) 체결 기준가가 기준가 대비 이 % 이상이면 안 산다
     open_max_pct: float = 10.0       # 장전·장후 공시: 시가 단일가 예상가가 기준가 대비 이 %를 넘으면 안 산다
     include_paid: bool = False       # 유무상증자도 산다
+    register_only: bool = False      # 새 공시는 '수동' 카드로 등록만 하고 사지 않는다(이미 진행 중인 매매·감시는 그대로)
     min_ratio: float = 1.0           # 1주당 배정이 이 주 이상일 때만 산다(DART 본문). 0이면 보지 않음
     lead_sec: int = 20               # expected: 단일가 마감 몇 초 전에 낼까
     resume_min: int = 40             # 장중 공시 → 첫 체결까지(정지 30분 + 재개 단일가 10분)
@@ -551,7 +552,8 @@ class BonusSettings:
                     trail_pct=float(cur["trail_pct"]),
                     stop_pct=float(cur["stop_pct"]), skip_above_pct=float(cur["skip_above_pct"] or 0),
                     open_max_pct=float(cur["open_max_pct"] or 0),
-                    include_paid=bool(cur["include_paid"]), min_ratio=float(cur["min_ratio"] or 0),
+                    include_paid=bool(cur["include_paid"]), register_only=bool(cur["register_only"]),
+                    min_ratio=float(cur["min_ratio"] or 0),
                     lead_sec=int(float(cur["lead_sec"])),
                     resume_min=int(float(cur["resume_min"])))
         except (TypeError, ValueError):
@@ -793,6 +795,8 @@ class BonusTradeManager:
             part = (f"(절반, 나머지 +{s.take_profit_final_pct:g}%)" if s.take_profit_final_pct > 0
                     else f"(절반, 나머지 고점 −{s.trail_pct:g}%)")
         ratio = f", 1주당 배정 {s.min_ratio:g}주 이상만" if s.min_ratio > 0 else ""
+        if s.register_only:
+            return "새 공시는 등록만(매수 안 함)"
         return (f"{s.budget:,}원 {mode}, 익절 +{s.take_profit_pct:g}%{part}, 손절 −{s.stop_pct:g}%"
                 f"{skip}{opening}{ratio}" + (", 유무상 포함" if s.include_paid else ""))
 
@@ -816,7 +820,9 @@ class BonusTradeManager:
         target = self._target(d.at)
         kind = "open" if not self._demo() and target.time() == REGULAR_OPEN else "intraday"
         skip = ""
-        if d.paid_too and not s.include_paid:
+        if s.register_only:
+            skip = "설정 '새 공시는 등록만'"
+        elif d.paid_too and not s.include_paid:
             skip = "유무상증자(설정에서 켤 수 있음)"
         elif now >= target:
             # 서버가 꺼져 있던 동안 이미 재개돼 가격이 움직였다 — 공시 직후 감지와 같은 매수가 아니다.

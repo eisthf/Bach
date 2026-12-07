@@ -115,6 +115,22 @@ async def test_paid_too_skipped_by_default_but_card_kept_manual(bonus):
     assert bt.jobs["005930"].status == "skipped" and "유무상" in bt.jobs["005930"].message
 
 
+async def test_register_only_adds_manual_card_without_buying(bonus):
+    hub, mgr, clock, bt = bonus
+    bt.settings = BonusSettings(enabled=True, register_only=True)
+    bt._now = lambda: kst("2026-10-26 10:01")
+    assert await bt.on_disclosure(disclosure(kst("2026-10-26 10:00"))) is None
+    item = hub.manual_trades.items["005930"]
+    assert item.origin == "bonus" and not item.stop.enabled and not item.take_profit.enabled
+    job = bt.jobs["005930"]
+    assert job.status == "skipped" and "등록만" in job.message and job.task is None
+
+
+def test_register_only_setting_round_trip():
+    s = BonusSettings.parse({"register_only": True}, BonusSettings())
+    assert s.register_only and BonusSettings.parse({}, s).register_only
+
+
 async def test_upper_limit_mode_buys_within_budget_with_exits(bonus):
     hub, mgr, clock, bt = bonus
     bt.settings = BonusSettings(enabled=True, order_mode="upper_limit")
