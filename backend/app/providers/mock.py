@@ -277,7 +277,11 @@ class MockDataProvider(DataProvider):
             self._session_low[code] = lo
             tick = Tick(
                 code=code, price=price, high=hi, low=lo,
-                open=prev.open, volume=rng.randint(1, 500), time=chart_epoch(),
+                open=prev.open, time=chart_epoch(),
+                # 가끔(약 2%) 큰 체결 — 큰 체결 관찰기(big_tick)를 데모에서도 볼 수 있게.
+                volume=rng.randint(1, 500) * (40 if rng.random() < 0.02 else 1),
+                # 체결 방향: 오르는 틱은 매수 체결, 내리는 틱은 매도 체결로(같으면 무작위).
+                side=1 if price > prev.price else -1 if price < prev.price else rng.choice((1, -1)),
             )
             self._last_tick[code] = tick
             yield tick

@@ -117,6 +117,9 @@ class Hub:
         self._restoring = False
         from .trade_history import TradeHistory
         self.trade_history = TradeHistory(self._state_path.with_suffix(".trades.json"))
+        # 큰 체결 틱 관찰(기록 전용, 주문과 무관) — 대금 양봉·구간·수동 매매 틱 루프가 먹인다.
+        from .big_tick import BigTickObserver
+        self.big_ticks = BigTickObserver(cfg.id, live=self.live)
         # 대금 양봉 매매: 여러 거래일에 걸친 별도 목록(상태머신·장 마감 초기화와 무관).
         from .big_candle_trade import CandleTradeManager
         self.candle_trades = CandleTradeManager(self)
@@ -543,6 +546,7 @@ class Hub:
             if self._resync_task is None or self._resync_task.done():
                 self._resync_task = asyncio.create_task(self._refresh_all_positions())
             return
+        self.big_ticks.note_fill(fill)
         code = fill.get("code")
         if code and code in self.manual_trades.items:
             self.manual_trades.on_fill(fill)
@@ -1412,6 +1416,7 @@ class Hub:
         await self.bonus_trades.close()
         await self.manual_trades.close()
         await self.data.close()
+        self.big_ticks.close()
         await asyncio.to_thread(self.trade_history.close)
 
 

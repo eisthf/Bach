@@ -44,6 +44,16 @@ FILL_SIDE = "905"      # 주문구분: +매수 / -매도
 FILL_ORDNO = "9203"    # 주문번호
 
 
+def _trade_side(raw) -> int:
+    """0B FID 15(체결량) 부호 → +1 매수 체결(매도호가에 체결) / −1 매도 체결 / 0 모름."""
+    text = str(raw or "").strip()
+    if text.startswith("+"):
+        return 1
+    if text.startswith("-"):
+        return -1
+    return 0
+
+
 def _today() -> str:
     return now_kst().strftime("%Y%m%d")
 
@@ -693,6 +703,7 @@ class KiwoomDataProvider(DataProvider):
                 low=kw.parse_price(v.get(F_LOW)) or price,
                 open=open_, open_verified=verified, received_ns=received_ns,
                 volume=kw.parse_price(v.get(F_VOL)),
+                side=_trade_side(v.get(F_VOL)),
                 amount=kw.parse_price(v.get(F_AMOUNT)) * 1_000_000,
                 time=chart_epoch(),
             )

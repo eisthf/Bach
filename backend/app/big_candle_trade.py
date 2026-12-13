@@ -540,6 +540,7 @@ class CandleTradeManager:
                 async for tick in ticks:
                     self.hub.broadcast({"type": "tick", "tick": tick.model_dump()})
                     if self.hub.clock.is_open():
+                        self.hub.big_ticks.observe(it.code, tick, lambda: self._observe_ctx(it, tick))
                         await self._on_tick(it, tick)
                     if not it.engine.phase.active:
                         break
@@ -548,6 +549,24 @@ class CandleTradeManager:
         except Exception:  # noqa: BLE001
             logger.exception("[%s] 대금 양봉 매매 틱 루프 오류", it.code)
             self._log(it.code, "⚠️ 틱 처리 오류 — 로그 확인 필요")
+
+    @staticmethod
+    def _observe_ctx(it: CandleItem, tick: Tick) -> dict:
+        """큰 체결 기록에 붙이는 매매 맥락(묶음 첫 틱 시점)."""
+        eng = it.engine
+        zone = eng.zone()
+        return {
+            "list": eng.kind,                      # "candle" | "zone"
+            "name": it.name,
+            "phase": eng.phase.value,
+            "in_zone": eng.in_zone(tick.price),
+            "zone_low": zone[0] if zone else None,
+            "zone_high": zone[1] if zone else None,
+            "round": eng.round_no,
+            "shares": eng.shares,
+            "avg": round(eng.avg_cost, 2) if eng.shares else None,
+            "base_date": eng.base_date or None,
+        }
 
     async def _on_tick(self, it: CandleItem, tick: Tick) -> None:
         async with it.lock:

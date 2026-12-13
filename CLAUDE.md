@@ -65,6 +65,7 @@ cd backend && uv run python backtest.py 079650:20260903 --state real     --varia
 | `big_candle_trade.py` | 계좌별 대금 양봉·구간 매매 관리자(한 목록, `kind`로 구분). [상한가 매매] 목록과 분리된 목록·틱 루프·세션별 일봉 맥락(전일 종가·경과 거래일·기준 캔들 확정)·영속화(`state.{계좌}.candle.json`)·재시작 잔고 대조·수동 인계 |
 | `manual_trade.py` | 계좌별 수동 매매 관리자. 어느 자동매매에서든 [수동 전환]한 종목 + 직접 추가한 종목. 엔진 없음(보유·평단=계좌 잔고), 틱 루프·자동 손절·익절(`ExitRule`: 평단 대비 % 또는 가격 라인 — 손절 라인은 '미만', 나머지는 경계 포함, 발동 시 전량 시장가 1회 후 둘 다 해제. 익절 `partial`이면 절반 매도 후 `tp_stage` 1 — max(고점 −`trail_pct`%, 바닥)에서 남은 전량 — 바닥 `trail_floor` 기본 익절 기준가(`tp`)·본전(`avg`), `final_pct`면 평단 +%에서 전량, `final_trail`이면 둘 중 먼저(미체결 매도 수량은 뺌))·영속화(`state.{계좌}.manual.json`) |
 | `bonus_issue.py` | 무상증자 매매. `BonusWatcher`(전역, KIND 공시검색 60초 폴링·직전 평일~오늘 → 새 무상증자 결정 공시, 권리락 안내, DART 본문 조건)·`BonusTradeManager`(계좌별 자동 매수 설정·카드 기록 `BuyJob`(매수 작업·권리락 일정·갭상승 `GapPlan`), `state.{계좌}.bonus.json`). 카드 = 수동 매매 목록의 origin `bonus` 종목 |
+| `big_tick.py` | 큰 체결 틱 관찰기(기록 전용, 주문과 무관). 대금 양봉·구간·수동 매매 틱 루프가 먹인다 — 같은 방향 체결 1초 합산 묶음이 그 종목 최근 10분 묶음 중앙값의 `BIG_TICK_RATIO`(10)배·`BIG_TICK_MIN_AMOUNT`(3천만) 이상이면 `logs/bigticks/{계좌}.{날짜}.jsonl`에 매매 맥락(목록·단계·구간 안 여부·보유)과 함께 남긴다. 방향 = 0B FID 15 부호(`Tick.side`). live는 09:00~15:20만(단일가 제외), 우리 체결은 ±3초로 `own_qty` 표시. `BIG_TICK_WATCH=0`이면 끔 |
 | `backtest.py` | ULC 백테스트. 1분봉 → 합성 틱으로 운영 엔진을 재생(CLI는 `backend/backtest.py`) |
 | `providers/base.py` | `DataProvider` / `Broker` ABC. `VALID_INTERVALS=(3,5,10,30,60,1440)`, `DAY_INTERVAL=1440` |
 | `providers/mock.py` | 자격증명 없는 합성 시뮬레이터(시드 기반 랜덤워크 봉 + 틱 + 즉시체결 브로커) |
@@ -215,6 +216,9 @@ cd backend && uv run python backtest.py 079650:20260903 --state real     --varia
   09:00 보호: 어느 계좌든 [상한가 매매] 1차 주문이 남아 있으면(`Hub.ulc_first_orders_pending`, 대금 양봉과 공용)
   무상증자 매매의 키움 호출(조회·주문)은 최대 90초 기다린다 — REST 게이트가 프로세스 전역이라서. KIND 조회는
   08:59:30~09:01:30에 쉬고, WS 방송은 새 공시·감시 상태 변화 때만(`bonus_watch` / `bonus_watch_status`).
+- **큰 체결 관찰**(`big_tick.py`): "구간에 들어오면 바로 사지 말고 큰 매수 체결을 따라 사자"는 아이디어의
+  근거 수집용. 주문 규칙은 그대로 두고 기록만 한다 — 기준(배율·금액·합산 창)은 몇 주 쌓인 기록으로 고른 뒤
+  진입 조건으로 넣을지 정한다. 이후 가격 경로는 분석할 때 분봉으로 붙인다.
 - **상한가 매매와의 병행**: 서로 다른 종목이면 두 전략이 동시에 돈다. 공유 자원은 계좌 현금과
   REST 게이트뿐이라 두 가지를 보완했다 — (1) **예수금 가드**: [감시 시작] 전에 주문가능금액
   (kt00001)을 조회해 `다른 전략 약정(다른 대금 양봉 매매 남은 차수 + MONITOR/AUTO 종목의

@@ -503,6 +503,11 @@ class ManualTradeManager:
             async with aclosing(self.hub.data.stream_ticks(it.code)) as ticks:
                 async for tick in ticks:
                     self.hub.broadcast({"type": "tick", "tick": tick.model_dump()})
+                    if self.hub.clock.is_open():
+                        self.hub.big_ticks.observe(it.code, tick, lambda: {
+                            "list": "manual", "name": it.name, "origin": it.origin,
+                            "tp_stage": it.tp_stage,
+                        })
                     await self._run_exits(it, tick)
         except asyncio.CancelledError:
             pass

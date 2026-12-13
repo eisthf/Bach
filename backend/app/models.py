@@ -52,7 +52,8 @@ class Tick(BaseModel):
     open: float            # 시가
     received_ns: int = Field(0, exclude=True)  # 프로세스 내부 지연 계측 전용
     open_verified: bool = False  # KRX 정규장 체결 메시지로 검증된 시가
-    volume: float = 0.0
+    volume: float = 0.0    # 이번 체결량(주, 부호 없음)
+    side: int = 0          # 체결 방향(키움 0B FID 15 부호): +1 매수 체결, −1 매도 체결, 0 모름
     amount: float = 0.0    # 당일 누적 거래대금(원). 0 = 원천 미제공
     time: int = 0          # epoch seconds
 
