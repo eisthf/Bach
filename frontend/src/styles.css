@@ -798,6 +798,9 @@ input:focus { outline: none; border-color: var(--accent); }
 .bonus-gap-form .gap-rule-name { min-width: 32px; font-weight: 600; }
 .bonus-gap-form .exit-input input { width: 90px; }
 .exit-partial { flex-basis: 100%; margin-left: 22px; font-size: 12px; }
+.exit-row .exit-partial { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 400; }
+.exit-partial label, .exit-partial .exit-input { white-space: nowrap; }
+.exit-partial .exit-input input { width: 64px; }
 .exit-trailing { font-size: 12px; color: var(--green); margin: 4px 0; }
 @media (max-width: 900px) {
   .bonus-charts { grid-template-columns: 1fr; }
@@ -867,3 +870,6 @@ input:focus { outline: none; border-color: var(--accent); }
   :root[data-layout="center"] .screener { margin-left: auto; margin-right: auto; }
 }
 @media (max-width: 700px) { .head-right { display: contents; } }
+
+/* 권리락 보정 중 안내(수동 매매 자동 손절·익절) */
+.manual-exits .exit-note { font-size: 12px; color: #7b1fa2; margin: 2px 0 6px; }

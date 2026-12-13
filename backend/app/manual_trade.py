@@ -18,7 +18,15 @@
   익절을 '부분'(``partial``)으로 두면 익절 기준에서 보유의 절반만 팔고(``tp_stage`` 1), 나머지는 그 뒤
   고점 대비 −``trail_pct``% 또는 익절 기준가 재도달(되밀림) 중 먼저 오는 쪽에서 전량 판다. 손절은 계속 본다.
   ``final_pct``(>0)를 두면 트레일링 대신 평단 +``final_pct``% 이상에서 남은 전량을 판다(되밀림 매도 없음,
-  손절은 계속 본다 — 무상증자 매매 기본: +10% 절반 → +20% 나머지, 그 전엔 −15% 손절).
+  손절은 계속 본다). ``final_trail``이면 둘을 함께 — +``final_pct``% 도달 또는 트레일링 매도선 중 먼저 오는 쪽.
+  트레일링 바닥(``trail_floor``)은 절반 익절 기준가(``tp``, 기본) 또는 평단(``avg``, 본전) — 매도선 =
+  max(고점 × (1 − t%), 바닥). 무상증자 매매 기본: +10% 절반 → 나머지는 +20% 전량 또는 고점 −10%(바닥 본전).
+- 권리락 보정(무상증자): 권리락일부터 신주가 들어오기 전까지 계좌 평단(kt00018)은 권리락 전 값 그대로인데
+  주가는 1/(1+배정)로 내려간다. 그대로 두면 손절이 잘못 발동하고 익절은 닿지 않는다. 그래서 이 기간엔
+  평단을 (1+배정)으로 나눠 쓰고, 권리락 전에 정한 가격(손절·익절 라인, 절반 익절 기준가, 트레일링 고점)은
+  권리락일 첫 판정 때 한 번 같은 비율로 나눈다(``ex_adj``). 보정은 권리락 전부터 들고 있던 수량에만 —
+  보유가 그보다 늘면(신주 입고·권리락 뒤 매수) 또는 상장 예정일부터는 계좌 평단을 그대로 쓴다.
+  일정은 무상증자 매매 카드(``BonusTradeManager.ex_rights``)에서 받는다.
 - 한 종목은 한 방식으로만(``occupied``) — 다른 목록과 같은 종목을 함께 두지 않는다.
 """
 from __future__ import annotations
@@ -53,6 +61,7 @@ ORIGINS = {
 
 
 EXIT_MODES = ("pct", "price")
+TRAIL_FLOORS = ("tp", "avg")
 
 
 @dataclass
@@ -60,7 +69,8 @@ class ExitRule:
     """자동 손절 또는 익절 한 가지. mode="pct"면 평단 대비 %, "price"면 가격 라인.
 
     익절만: ``partial``이면 기준에서 절반 매도 후 나머지는 고점 −``trail_pct``% 트레일링(기준가 재도달 시 전량).
-    ``final_pct``(>0)면 트레일링 대신 평단 +``final_pct``% 이상에서 나머지 전량.
+    ``final_pct``(>0)면 트레일링 대신 평단 +``final_pct``% 이상에서 나머지 전량. ``final_trail``이면 트레일링도 함께.
+    ``trail_floor``: 트레일링 매도선의 바닥 — "tp"(절반 익절 기준가) / "avg"(평단, 본전).
     """
     enabled: bool = False
     mode: str = "pct"
@@ -69,6 +79,27 @@ class ExitRule:
     partial: bool = False
     trail_pct: float = 5.0
     final_pct: float = 0.0
+    final_trail: bool = False
+    trail_floor: str = "tp"
+
+    def trails(self) -> bool:
+        """부분 익절 뒤 남은 수량에 트레일링 매도선이 있는가."""
+        return self.partial and (self.final_pct <= 0 or self.final_trail)
+
+    def trail_line(self, peak: float, tp_level: float, avg: float) -> float:
+        """남은 수량의 트레일링 매도선 = max(고점 × (1 − t%), 바닥)."""
+        floor = avg if self.trail_floor == "avg" and avg > 0 else tp_level
+        return max(peak * (1 - self.trail_pct / 100), floor)
+
+    def rest_text(self) -> str:
+        """부분 익절 뒤 남은 수량을 파는 방식(로그·설명용)."""
+        floor = "본전" if self.trail_floor == "avg" else "익절 기준가"
+        trail = f"고점 −{self.trail_pct:g}%(바닥 {floor})"
+        if self.final_pct > 0 and self.final_trail:
+            return f"평단 +{self.final_pct:g}% 또는 {trail}"
+        if self.final_pct > 0:
+            return f"평단 +{self.final_pct:g}%"
+        return f"{trail} 트레일링"
 
     def final_level(self, avg: float) -> Optional[float]:
         """부분 익절 뒤 남은 수량의 익절가(평단 +final_pct%). 트레일링 방식이면 None."""
@@ -97,7 +128,8 @@ class ExitRule:
 
     def to_dict(self) -> dict:
         return {"enabled": self.enabled, "mode": self.mode, "pct": self.pct, "price": self.price,
-                "partial": self.partial, "trail_pct": self.trail_pct, "final_pct": self.final_pct}
+                "partial": self.partial, "trail_pct": self.trail_pct, "final_pct": self.final_pct,
+                "final_trail": self.final_trail, "trail_floor": self.trail_floor}
 
     @classmethod
     def parse(cls, data: Optional[dict], side: str, default_pct: float) -> "ExitRule":
@@ -116,6 +148,9 @@ class ExitRule:
             raise ValueError(f"{name} 값은 숫자여야 합니다.") from None
         enabled = bool(data.get("enabled"))
         partial = side == "take_profit" and bool(data.get("partial"))
+        floor = str(data.get("trail_floor") or "tp")
+        if floor not in TRAIL_FLOORS:
+            raise ValueError("트레일링 바닥은 tp 또는 avg 여야 합니다.")
         high = 100 if side == "stop" else 1000
         if not (0 < pct < high) and (enabled and mode == "pct"):
             raise ValueError(f"{name} 비율은 0 초과 {high}% 미만이어야 합니다.")
@@ -129,7 +164,9 @@ class ExitRule:
             raise ValueError("나머지 익절 비율은 절반 익절 비율보다 커야 합니다.")
         return cls(enabled=enabled, mode=mode, pct=pct if 0 < pct < high else default_pct,
                    price=max(0.0, price), partial=partial, trail_pct=trail if 0 < trail < 50 else 5.0,
-                   final_pct=final if partial and 0 < final < 1000 else 0.0)
+                   final_pct=final if partial and 0 < final < 1000 else 0.0,
+                   final_trail=partial and final > 0 and bool(data.get("final_trail")),
+                   trail_floor=floor if partial else "tp")
 
 
 @dataclass
@@ -148,6 +185,8 @@ class ManualItem:
     tp_stage: int = 0
     tp_level: float = 0.0
     peak: float = 0.0
+    # 권리락 보정 기록: {"ex_date", "factor", "qty"(권리락 전 보유 — 팔면 줄인다)}. 재시작해도 이어 간다.
+    ex_adj: Optional[dict] = None
 
 
 class ManualTradeManager:
@@ -174,18 +213,27 @@ class ManualTradeManager:
         except Exception:  # noqa: BLE001
             pos = Position(code=code)
             verified = False
+        avg = self.basis_avg(it, pos) if verified else 0.0
+        adj = self._ex_active(it, pos) if verified else None
         return {
             "code": code, "name": it.name, "origin": it.origin, "notice": it.notice,
             "created_at": it.created_at,
             "exits": {
-                side: {**rule.to_dict(),
-                       "level": rule.level(pos.avg_price if verified else 0.0, side)}
+                side: {**rule.to_dict(), "level": rule.level(avg, side)}
                 for side, rule in (("stop", it.stop), ("take_profit", it.take_profit))
             },
             "trailing": ({"tp_level": it.tp_level, "peak": it.peak,
                           "trail_pct": it.take_profit.trail_pct, "final_pct": it.take_profit.final_pct,
-                          "final_level": it.take_profit.final_level(pos.avg_price if verified else 0.0)}
+                          "final_level": it.take_profit.final_level(avg),
+                          "final_trail": it.take_profit.final_trail,
+                          "trail_floor": it.take_profit.trail_floor,
+                          # 지금 트레일링 매도선(없으면 None) — 화면이 같은 계산을 되풀이하지 않게
+                          "line": (it.take_profit.trail_line(it.peak, it.tp_level, avg)
+                                   if it.take_profit.trails() else None)}
                          if it.tp_stage == 1 else None),
+            # 권리락 보정 중이면 손절·익절이 쓰는 평단(계좌 평단 ÷ factor)
+            "ex_adjust": ({"factor": adj["factor"], "ex_date": adj["ex_date"], "avg": avg}
+                          if adj is not None else None),
             "position": pos.model_dump(), "position_verified": verified,
         }
 
@@ -214,7 +262,8 @@ class ManualTradeManager:
             {"code": it.code, "name": it.name, "origin": it.origin, "notice": it.notice,
              "created_at": it.created_at,
              "stop": it.stop.to_dict(), "take_profit": it.take_profit.to_dict(),
-             "tp_stage": it.tp_stage, "tp_level": it.tp_level, "peak": it.peak}
+             "tp_stage": it.tp_stage, "tp_level": it.tp_level, "peak": it.peak,
+             **({"ex_adj": it.ex_adj} if it.ex_adj else {})}
             for it in self.items.values()
         ]}
         try:
@@ -254,7 +303,8 @@ class ManualTradeManager:
                                                             "take_profit", 10.0),
                                 tp_stage=int(entry.get("tp_stage") or 0),
                                 tp_level=float(entry.get("tp_level") or 0),
-                                peak=float(entry.get("peak") or 0))
+                                peak=float(entry.get("peak") or 0),
+                                ex_adj=entry.get("ex_adj") or None)
                 self.items[code] = it
                 self._start_loop(it)
         finally:
@@ -327,7 +377,7 @@ class ManualTradeManager:
         new_tp = ExitRule.parse(take_profit, "take_profit", 10.0)
         if new_stop.enabled and new_tp.enabled:
             try:
-                avg = self.hub.broker.position(code).avg_price
+                avg = self.basis_avg(it, self.hub.broker.position(code))
             except Exception:  # noqa: BLE001
                 avg = 0.0
             lo, hi = new_stop.level(avg, "stop"), new_tp.level(avg, "take_profit")
@@ -357,6 +407,63 @@ class ManualTradeManager:
         self._log(code, f"자동 청산 {why} — {self.describe(it)}")
         self.broadcast(code)
 
+    # -- 권리락 보정 -----------------------------------------------------------
+    @staticmethod
+    def _today() -> str:
+        return now_kst().date().isoformat()
+
+    def _ex_info(self, code: str) -> Optional[dict]:
+        bonus = getattr(self.hub, "bonus_trades", None)
+        return bonus.ex_rights(code) if bonus is not None else None
+
+    def _sync_ex_rights(self, it: ManualItem, pos: Position) -> None:
+        """권리락일 첫 판정: 보정 기록을 만들고 권리락 전 가격들을 한 번 나눈다. 판 수량은 기록에서 줄인다."""
+        info = self._ex_info(it.code)
+        today = self._today()
+        if (info is None or info["ratio"] <= 0 or not info["ex_date"] or today < info["ex_date"]
+                or (info["listing_date"] and today >= info["listing_date"])):
+            return
+        if it.ex_adj is not None and it.ex_adj.get("ex_date") == info["ex_date"]:
+            if 0 <= pos.quantity < it.ex_adj["qty"]:
+                it.ex_adj["qty"] = pos.quantity  # 판 만큼 줄인다 — 다시 늘면 신주 입고·새 매수
+                self.persist()
+            return
+        factor = 1 + info["ratio"]
+        it.ex_adj = {"ex_date": info["ex_date"], "factor": factor, "qty": max(0, pos.quantity)}
+        moved = []
+        for side, rule in (("손절", it.stop), ("익절", it.take_profit)):
+            if rule.mode == "price" and rule.price > 0:
+                old, rule.price = rule.price, round(rule.price / factor)
+                moved.append(f"{side} 라인 {old:,.0f}→{rule.price:,.0f}")
+        if it.tp_stage == 1:
+            it.tp_level, it.peak = it.tp_level / factor, it.peak / factor
+            moved.append(f"절반 익절 기준 →{it.tp_level:,.0f}")
+        self.persist()
+        self._log(it.code, f"권리락({info['ex_date']}, 1주당 {info['ratio']:g}주) — 보유 {pos.quantity}주의 "
+                           f"손절·익절 평단을 ÷{factor:g}로 계산"
+                           + (f" ({info['listing_date']} 상장 전까지)" if info["listing_date"] else "")
+                           + (f", {', '.join(moved)}" if moved else ""),
+                  event="manual_ex_rights", factor=factor, quantity=pos.quantity)
+
+    def _ex_active(self, it: ManualItem, pos: Position) -> Optional[dict]:
+        """지금 평단을 나눠 써야 하면 보정 기록, 아니면 None."""
+        adj = it.ex_adj
+        if not adj or adj.get("qty", 0) <= 0 or pos.quantity <= 0 or pos.quantity > adj["qty"]:
+            return None
+        info = self._ex_info(it.code)
+        today = self._today()
+        if today < adj["ex_date"]:
+            return None
+        if info is not None and info["ex_date"] == adj["ex_date"] and info["listing_date"] \
+                and today >= info["listing_date"]:
+            return None
+        return adj
+
+    def basis_avg(self, it: ManualItem, pos: Position) -> float:
+        """손절·익절이 쓰는 평단 — 권리락 보정 중이면 계좌 평단 ÷ (1+배정)."""
+        adj = self._ex_active(it, pos)
+        return pos.avg_price / adj["factor"] if adj is not None else pos.avg_price
+
     @staticmethod
     def describe(it: ManualItem) -> str:
         def one(rule: ExitRule, side: str) -> str:
@@ -367,10 +474,8 @@ class ManualTradeManager:
                 text = f"{name} {rule.price:,.0f}원 {'미만' if side == 'stop' else '이상'}"
             else:
                 text = f"{name} 평단 {'−' if side == 'stop' else '+'}{rule.pct:g}%"
-            if rule.partial and rule.final_pct > 0:
-                text += f"(절반, 나머지 평단 +{rule.final_pct:g}%)"
-            elif rule.partial:
-                text += f"(절반, 나머지 고점 −{rule.trail_pct:g}% 트레일링)"
+            if rule.partial:
+                text += f"(절반, 나머지 {rule.rest_text()})"
             return text
         return f"{one(it.stop, 'stop')}, {one(it.take_profit, 'take_profit')}"
 
@@ -422,32 +527,32 @@ class ManualTradeManager:
             self._log(it.code, f"자동 청산 잔고 조회 실패: {type(exc).__name__}",
                       event="manual_stop_error", stage="position", error_type=type(exc).__name__)
             return
+        self._sync_ex_rights(it, pos)
         if pos.quantity <= 0:
             return
+        avg = self.basis_avg(it, pos)
         qty = pos.quantity
-        side, level = "stop", it.stop.hit(tick.price, pos.avg_price, "stop")
+        side, level = "stop", it.stop.hit(tick.price, avg, "stop")
         rule = it.stop
         partial = False
-        if level is None and it.tp_stage == 1 and it.take_profit.final_pct > 0:
-            # 부분 익절 뒤(나머지 익절가 방식): 평단 +final% 이상이면 남은 전량. 그 전엔 손절만 본다.
+        rest = ""  # 부분 익절 뒤 남은 수량을 파는 까닭: final(평단 +final%) / trail(트레일링 매도선)
+        if level is None and it.tp_stage == 1:
+            # 부분 익절 뒤: 평단 +final% 이상이면 남은 전량, 트레일링이면 매도선(max(고점 −t%, 바닥)) 이하에서
+            # 남은 전량. 그 전엔 손절만 본다.
             rule = it.take_profit
-            final = rule.final_level(pos.avg_price)
+            final = rule.final_level(avg)
             if final is not None and tick.price >= final:
-                side, level = "take_profit", final
-                qty = await self._sellable(it.code, pos.quantity)
-                if qty <= 0:
-                    return
-        elif level is None and it.tp_stage == 1:
-            # 부분 익절 뒤: 고점 −t% 또는 익절 기준가로 되밀리면 남은 전량.
-            rule = it.take_profit
-            trail = it.peak * (1 - rule.trail_pct / 100)
-            if tick.price <= max(trail, it.tp_level):
-                side, level = "take_profit", max(trail, it.tp_level)
+                side, level, rest = "take_profit", final, "final"
+            elif rule.trails():
+                line = rule.trail_line(it.peak, it.tp_level, avg)
+                if tick.price <= line:
+                    side, level, rest = "take_profit", line, "trail"
+            if rest:
                 qty = await self._sellable(it.code, pos.quantity)
                 if qty <= 0:
                     return
         elif level is None:
-            side, level = "take_profit", it.take_profit.hit(tick.price, pos.avg_price, "take_profit")
+            side, level = "take_profit", it.take_profit.hit(tick.price, avg, "take_profit")
             rule = it.take_profit
             partial = level is not None and rule.partial and pos.quantity >= 2
             if partial:
@@ -457,26 +562,29 @@ class ManualTradeManager:
         name = "손절" if side == "stop" else "익절"
         if partial:
             name = "부분 익절"
-        elif side == "take_profit" and it.tp_stage == 1 and rule.final_pct > 0:
+        elif rest == "final":
             name = "나머지 익절"
-        elif side == "take_profit" and it.tp_stage == 1:
-            name = "트레일링 익절" if level > it.tp_level else "익절(기준가 되밀림)"
-        if it.tp_stage == 1 and side == "take_profit" and rule.final_pct > 0:
-            basis = f"평단 {pos.avg_price:,.0f} +{rule.final_pct:g}% = {level:,.0f}"
-        elif it.tp_stage == 1 and side == "take_profit":
-            basis = (f"고점 {it.peak:,.0f} −{rule.trail_pct:g}% / 익절 기준 {it.tp_level:,.0f} 중 높은 값 "
-                     f"{level:,.0f}")
+        elif rest == "trail":
+            floor_avg = rule.trail_floor == "avg"
+            trail = it.peak * (1 - rule.trail_pct / 100)
+            name = ("트레일링 익절" if level <= trail else
+                    "본전 매도(트레일링 바닥)" if floor_avg else "익절(기준가 되밀림)")
+        if rest == "final":
+            basis = f"평단 {avg:,.0f} +{rule.final_pct:g}% = {level:,.0f}"
+        elif rest == "trail":
+            floor_txt = f"평단 {avg:,.0f}" if rule.trail_floor == "avg" else f"익절 기준 {it.tp_level:,.0f}"
+            basis = f"고점 {it.peak:,.0f} −{rule.trail_pct:g}% / {floor_txt} 중 높은 값 {level:,.0f}"
         elif rule.mode == "price":
             basis = f"{'손절' if side == 'stop' else '익절'} 라인 {level:,.0f}"
         else:
-            basis = f"평단 {pos.avg_price:,.0f} {'−' if side == 'stop' else '+'}{rule.pct:g}% = {level:,.0f}"
+            basis = f"평단 {avg:,.0f} {'−' if side == 'stop' else '+'}{rule.pct:g}% = {level:,.0f}"
 
         # 주문 호출 동안 다음 틱이 중복 주문을 내지 못하게 먼저 잠근다.
         it.exit_triggered = True
         try:
             result = await asyncio.to_thread(self.hub.broker.sell, it.code, qty)
             self.hub.tag_order(result, "manual", f"수동 자동{name}",
-                               {"exit": rule.to_dict(), "level": level, "avg": pos.avg_price,
+                               {"exit": rule.to_dict(), "level": level, "avg": avg,
                                 **({"peak": it.peak} if it.tp_stage == 1 else {})})
         except Exception as exc:  # noqa: BLE001
             it.exit_triggered = False
@@ -497,13 +605,11 @@ class ManualTradeManager:
             it.tp_stage, it.tp_level, it.peak = 1, level, tick.price
             it.exit_triggered = False
             self.persist()
-            rest = (f"평단 +{rule.final_pct:g}% 이상에서 매도" if rule.final_pct > 0
-                    else f"고점 −{rule.trail_pct:g}% 또는 {level:,.0f} 되밀림에 매도")
             self._log(it.code,
                       f"자동 부분 익절: {qty}/{pos.quantity}주 시장가 매도 전송 (현재가 {tick.price:,.0f}, {basis}) "
-                      f"— 나머지는 {rest}",
+                      f"— 나머지는 {rule.rest_text()}에서 매도",
                       event="manual_stop_triggered", side="take_profit_partial", price=tick.price,
-                      stop_price=level, avg_price=pos.avg_price, mode=rule.mode, pct=rule.pct, quantity=qty)
+                      stop_price=level, avg_price=avg, mode=rule.mode, pct=rule.pct, quantity=qty)
         else:
             # 시장가 주문이 미체결인 동안 재시작해도 같은 수량을 다시 팔지 않도록
             # 손절·익절을 둘 다 끈다(일회성).
@@ -515,7 +621,7 @@ class ManualTradeManager:
                       f"자동 {name}: {qty}주 시장가 매도 전송 (현재가 {tick.price:,.0f}, {basis}) "
                       "— 자동 손절·익절 해제",
                       event="manual_stop_triggered", side=side, price=tick.price, stop_price=level,
-                      avg_price=pos.avg_price, mode=rule.mode, pct=rule.pct, quantity=qty)
+                      avg_price=avg, mode=rule.mode, pct=rule.pct, quantity=qty)
         await self.broadcast_async(it.code)
         await self.hub.refresh_orders()
 

@@ -12,7 +12,7 @@ import IntervalSelector from '../components/IntervalSelector'
 import { useChartInterval } from '../chartPrefs'
 import PriceTicker from '../components/PriceTicker'
 import ManualTradePanel from '../components/ManualTradePanel'
-import ManualExits, { useExitDraft, useExitLines } from '../components/ManualExits'
+import ManualExits, { exitAvg, useExitDraft, useExitLines } from '../components/ManualExits'
 import { roundToTick } from '../candleZone'
 import { useHiddenCards } from '../components/TradeChipBar'
 import { longPress } from '../longPress'
@@ -177,8 +177,9 @@ function ManualTradeCard({ account, item }) {
   const tick = (ticks[account.id] || {})[item.code]
   const verified = item.position_verified !== false
   const exitDraft = useExitDraft(item)
-  const avg = verified ? Number(item.position?.avg_price || 0) : 0
-  const { lines, drag } = useExitLines(exitDraft.draft, avg, item.trailing)
+  const avg = exitAvg(item)
+  const { lines, drag } = useExitLines(exitDraft.draft, avg, item.trailing,
+    item.ex_adjust ? '평단(권리락 보정)' : '평단')
   // 선을 끌면 그 가격(호가 단위)의 라인 방식으로 바꾼다. 저장은 폼에서.
   // 그 선을 긋는 중이었으면 끌어서 놓은 것으로 긋기를 마친다(뒤이은 클릭이 선을 다시 옮기지 않게).
   const onLineDrag = (side, p) => {
@@ -238,7 +239,8 @@ function ManualTradeCard({ account, item }) {
         <ManualTradePanel account={account.id} code={item.code} position={item.position}
           verified={verified} tick={tick} />
         <ManualExits account={account.id} code={item.code} position={item.position}
-          verified={verified} tick={tick} exitDraft={exitDraft} trailing={item.trailing} />
+          verified={verified} tick={tick} exitDraft={exitDraft} trailing={item.trailing}
+          exAdjust={item.ex_adjust} />
       </div>
     </div>
   )

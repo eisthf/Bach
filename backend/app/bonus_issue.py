@@ -510,7 +510,7 @@ class BonusWatcher:
 
 
 # ---------------------------------------------------------------- 계좌별 매수
-SETTINGS_VERSION = 3
+SETTINGS_VERSION = 4
 
 
 @dataclass
@@ -520,8 +520,10 @@ class BonusSettings:
     order_mode: str = "expected"
     take_profit_pct: float = 10.0    # 평단 +% 이상 익절(절반 익절이면 절반)
     take_profit_partial: bool = True  # 익절: 전량(False) / 절반 매도 후 나머지(True)
-    take_profit_final_pct: float = 20.0  # 절반 익절 뒤 나머지를 평단 +% 이상에서 전량. 0이면 트레일링
-    trail_pct: float = 5.0           # (take_profit_final_pct 0일 때) 부분 익절 뒤 고점 대비 −%
+    take_profit_final_pct: float = 20.0  # 절반 익절 뒤 나머지를 평단 +% 이상에서 전량. 0이면 트레일링만
+    take_profit_trail: bool = True   # (take_profit_final_pct >0일 때) 나머지에 트레일링도 함께 — 먼저 오는 쪽
+    trail_pct: float = 10.0          # 부분 익절 뒤 나머지의 고점 대비 −% 트레일링
+    trail_floor: str = "avg"         # 트레일링 매도선의 바닥: avg 평단(본전) / tp 절반 익절 기준가
     stop_pct: float = 15.0           # 평단 −% 이하 전량 매도
     skip_above_pct: float = 0.0      # >0: (장중 공시) 체결 기준가가 기준가 대비 이 % 이상이면 안 산다
     open_max_pct: float = 10.0       # 장전·장후 공시: 시가 단일가 예상가가 기준가 대비 이 %를 넘으면 안 산다
@@ -536,7 +538,10 @@ class BonusSettings:
         return (ExitRule(enabled=enabled, mode="pct", pct=self.stop_pct),
                 ExitRule(enabled=enabled, mode="pct", pct=self.take_profit_pct,
                          partial=self.take_profit_partial, trail_pct=self.trail_pct,
-                         final_pct=self.take_profit_final_pct if self.take_profit_partial else 0.0))
+                         final_pct=self.take_profit_final_pct if self.take_profit_partial else 0.0,
+                         final_trail=(self.take_profit_partial and self.take_profit_final_pct > 0
+                                      and self.take_profit_trail),
+                         trail_floor=self.trail_floor if self.take_profit_partial else "tp"))
 
     @classmethod
     def parse(cls, data: dict, base: Optional["BonusSettings"] = None) -> "BonusSettings":
@@ -549,7 +554,8 @@ class BonusSettings:
                     order_mode=str(cur["order_mode"]), take_profit_pct=float(cur["take_profit_pct"]),
                     take_profit_partial=bool(cur["take_profit_partial"]),
                     take_profit_final_pct=float(cur["take_profit_final_pct"] or 0),
-                    trail_pct=float(cur["trail_pct"]),
+                    take_profit_trail=bool(cur["take_profit_trail"]),
+                    trail_pct=float(cur["trail_pct"]), trail_floor=str(cur["trail_floor"] or "avg"),
                     stop_pct=float(cur["stop_pct"]), skip_above_pct=float(cur["skip_above_pct"] or 0),
                     open_max_pct=float(cur["open_max_pct"] or 0),
                     include_paid=bool(cur["include_paid"]), register_only=bool(cur["register_only"]),
@@ -568,6 +574,8 @@ class BonusSettings:
             raise ValueError("손절 비율은 0 초과 100% 미만이어야 합니다.")
         if not 0 < s.trail_pct < 50:
             raise ValueError("트레일링 비율은 0 초과 50% 미만이어야 합니다.")
+        if s.trail_floor not in ("avg", "tp"):
+            raise ValueError("트레일링 바닥은 avg(본전) 또는 tp(절반 익절 기준가) 여야 합니다.")
         if not 0 <= s.take_profit_final_pct < 1000:
             raise ValueError("나머지 익절 비율은 0(트레일링) 이상 1000% 미만이어야 합니다.")
         if s.take_profit_partial and 0 < s.take_profit_final_pct <= s.take_profit_pct:
@@ -739,6 +747,9 @@ class BonusTradeManager:
         if (raw.get("version") or 0) < 3:
             # 2026-11-29: 익절을 +10% 절반 → 나머지 +20% 전량으로(트레일링 없음), 손절 −15%는 그대로.
             saved.update(take_profit_pct=10.0, take_profit_partial=True, take_profit_final_pct=20.0)
+        if (raw.get("version") or 0) < 4:
+            # 2026-12-13: 절반 익절 뒤 나머지는 +20% 전량 또는 고점 −10% 트레일링(바닥 본전) 중 먼저 오는 쪽.
+            saved.update(take_profit_trail=True, trail_pct=10.0, trail_floor="avg")
         try:
             self.settings = BonusSettings.parse(saved)
         except ValueError as e:
@@ -792,8 +803,7 @@ class BonusTradeManager:
         opening = f", 시가 매수는 +{s.open_max_pct:g}% 이하만" if s.open_max_pct > 0 else ""
         part = ""
         if s.take_profit_partial:
-            part = (f"(절반, 나머지 +{s.take_profit_final_pct:g}%)" if s.take_profit_final_pct > 0
-                    else f"(절반, 나머지 고점 −{s.trail_pct:g}%)")
+            part = f"(절반, 나머지 {s.exits()[1].rest_text()})"
         ratio = f", 1주당 배정 {s.min_ratio:g}주 이상만" if s.min_ratio > 0 else ""
         if s.register_only:
             return "새 공시는 등록만(매수 안 함)"
@@ -989,6 +999,13 @@ class BonusTradeManager:
         today = self._now().date().isoformat()
         return any(not j.ex_confirmed and (not j.ex_date or j.ex_date >= today)
                    for j in self.jobs.values() if not j.acptno.startswith("SIM"))
+
+    def ex_rights(self, code: str) -> Optional[dict]:
+        """수동 매매 권리락 보정용 일정: 1주당 배정·권리락일·상장 예정일. 모르면 None."""
+        job = self.jobs.get(code)
+        if job is None or job.ratio <= 0 or not job.ex_date:
+            return None
+        return {"ratio": job.ratio, "ex_date": job.ex_date, "listing_date": job.listing_date}
 
     def apply_terms(self, code: str, terms: dict) -> None:
         job = self.jobs.get(code)

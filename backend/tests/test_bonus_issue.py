@@ -496,6 +496,22 @@ def test_old_default_exits_migrate(mock_hub, tmp_path):
                                                                "take_profit_final_pct": 40.0}}), encoding="utf-8")
     bt.restore()
     assert (bt.settings.take_profit_pct, bt.settings.stop_pct, bt.settings.take_profit_final_pct) == (25.0, 10.0, 40.0)
+    # version 4 전 저장값: 나머지에 고점 −10% 트레일링(바닥 본전)을 함께 켠다
+    assert (bt.settings.take_profit_trail, bt.settings.trail_pct, bt.settings.trail_floor) == (True, 10.0, "avg")
+    # version 4 저장값은 그대로
+    bt._path.write_text(json.dumps({"version": 4, "settings": {"take_profit_trail": False, "trail_pct": 7.0,
+                                                               "trail_floor": "tp"}}), encoding="utf-8")
+    bt.restore()
+    assert (bt.settings.take_profit_trail, bt.settings.trail_pct, bt.settings.trail_floor) == (False, 7.0, "tp")
+
+
+def test_default_exits_final_plus_trailing_with_breakeven_floor():
+    stop, tp = BonusSettings().exits()
+    assert (stop.pct, tp.pct, tp.partial, tp.final_pct) == (15.0, 10.0, True, 20.0)
+    assert (tp.final_trail, tp.trail_pct, tp.trail_floor) == (True, 10.0, "avg")
+    assert "평단 +20% 또는 고점 −10%(바닥 본전)" in tp.rest_text()
+    with pytest.raises(ValueError):
+        BonusSettings.parse({"trail_floor": "low"})
 
 
 # ---------------------------------------------------------------- 카드: 수동·갭상승·옮기기

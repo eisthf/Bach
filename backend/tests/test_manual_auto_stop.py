@@ -236,3 +236,57 @@ async def test_final_pct_must_exceed_first_target(mock_hub):
     hub, manager, it = prepare(mock_hub)
     with pytest.raises(ValueError, match="나머지 익절"):
         hub.manual_trades.set_exits("005930", STOP15, {**FINAL_TP, "final_pct": 10})
+
+
+# ------------------------------------------------- 절반 익절 뒤: +final% 또는 트레일링(바닥 본전) 함께
+REST = {"enabled": True, "mode": "pct", "pct": 10, "partial": True, "final_pct": 20,
+        "final_trail": True, "trail_pct": 10, "trail_floor": "avg"}
+
+
+async def half_sold(mock_hub):
+    hub, manager, it = prepare(mock_hub, take_profit=REST)
+    hub.broker.unfilled_orders = Mock(return_value={})
+    await run(hub, it, 11_000.0)
+    hub.broker.sell.assert_called_once_with("005930", 5)
+    hub.broker.position.return_value = Position(code="005930", quantity=5, avg_price=10_000.0)
+    return hub, manager, it
+
+
+async def test_rest_trailing_line_follows_peak(mock_hub):
+    hub, manager, it = await half_sold(mock_hub)
+    await run(hub, it, 11_500.0)                     # 고점 11,500 → 매도선 10,350
+    await run(hub, it, 10_400.0)
+    assert hub.broker.sell.call_count == 1, "+10% 아래로 내려와도 매도선 위면 버틴다"
+    assert hub.manual_trades.payload("005930")["trailing"]["line"] == pytest.approx(10_350)
+    await run(hub, it, 10_350.0)
+    assert hub.broker.sell.call_args.args == ("005930", 5)
+    assert any("트레일링 익절" in t for t in manager.logs())
+
+
+async def test_rest_floor_is_breakeven(mock_hub):
+    hub, manager, it = await half_sold(mock_hub)
+    await run(hub, it, 10_050.0)                     # 고점 11,000 × 0.9 = 9,900 < 본전 10,000
+    assert hub.broker.sell.call_count == 1
+    await run(hub, it, 10_000.0)
+    assert hub.broker.sell.call_count == 2
+    assert any("본전 매도" in t for t in manager.logs())
+
+
+async def test_rest_final_level_sells_before_trailing(mock_hub):
+    hub, manager, it = await half_sold(mock_hub)
+    await run(hub, it, 12_000.0)
+    assert hub.broker.sell.call_args.args == ("005930", 5)
+    assert any("나머지 익절" in t for t in manager.logs())
+
+
+def test_rest_options_parse_round_trip():
+    from app.manual_trade import ExitRule
+    r = ExitRule.parse(REST, "take_profit", 10)
+    assert ExitRule.parse(r.to_dict(), "take_profit", 10) == r
+    assert (r.final_trail, r.trail_floor) == (True, "avg")
+    with pytest.raises(ValueError):
+        ExitRule.parse({**REST, "trail_floor": "x"}, "take_profit", 10)
+    # 예전 저장값(새 필드 없음)은 지금과 같게: 트레일링 없음, 바닥 익절 기준가
+    old = ExitRule.parse({k: v for k, v in REST.items() if k not in ("final_trail", "trail_floor")},
+                         "take_profit", 10)
+    assert (old.final_trail, old.trail_floor, old.trails()) == (False, "tp", False)

@@ -12,7 +12,7 @@ import { useStore } from '../store'
 import Chart from '../components/Chart'
 import PriceTicker from '../components/PriceTicker'
 import ManualTradePanel from '../components/ManualTradePanel'
-import ManualExits, { ruleBody, useExitDraft, useExitLines } from '../components/ManualExits'
+import ManualExits, { exitAvg, ruleBody, useExitDraft, useExitLines } from '../components/ManualExits'
 import { roundToTick } from '../candleZone'
 import { useHiddenCards } from '../components/TradeChipBar'
 import AccountViewFilter, { useAccountView } from '../components/AccountViewFilter'
@@ -252,17 +252,33 @@ function BonusSettingsForm({ account, state }) {
           절반 익절
         </label>
         {draft.take_profit_partial && (
-          <label title="절반 익절 뒤 남은 수량을 평단 +이 % 이상에서 전량 판다. 0이면 고점 대비 트레일링">
+          <label title="절반 익절 뒤 남은 수량을 평단 +이 % 이상에서 전량 판다. 0이면 고점 대비 트레일링만">
             나머지 익절 평단 +%
             <input type="number" min="0" step="0.5" value={draft.take_profit_final_pct}
               onChange={(e) => set({ take_profit_final_pct: e.target.value })} />
           </label>
         )}
-        {draft.take_profit_partial && !(Number(draft.take_profit_final_pct) > 0) && (
-          <label>트레일링 고점 −%
-            <input type="number" min="0.5" step="0.5" value={draft.trail_pct}
-              onChange={(e) => set({ trail_pct: e.target.value })} />
+        {draft.take_profit_partial && Number(draft.take_profit_final_pct) > 0 && (
+          <label className="checkfield" title="나머지를 '평단 +%에서 전량'과 '고점 대비 트레일링' 중 먼저 오는 쪽에서 판다">
+            <input type="checkbox" checked={!!draft.take_profit_trail}
+              onChange={(e) => set({ take_profit_trail: e.target.checked })} />
+            나머지 트레일링도
           </label>
+        )}
+        {draft.take_profit_partial && (!(Number(draft.take_profit_final_pct) > 0) || draft.take_profit_trail) && (
+          <>
+            <label>트레일링 고점 −%
+              <input type="number" min="0.5" step="0.5" value={draft.trail_pct}
+                onChange={(e) => set({ trail_pct: e.target.value })} />
+            </label>
+            <label title="트레일링 매도선 = max(고점 × (1 − %), 바닥). 본전이면 나머지가 손실로 끝나지 않는다">
+              트레일링 바닥
+              <select value={draft.trail_floor || 'avg'} onChange={(e) => set({ trail_floor: e.target.value })}>
+                <option value="avg">본전(평단)</option>
+                <option value="tp">절반 익절 기준가</option>
+              </select>
+            </label>
+          </>
         )}
         <label>손절 평단 −%
           <input type="number" min="0.1" step="0.5" value={draft.stop_pct}
@@ -377,8 +393,9 @@ function BonusTradeCard({ account, item, job }) {
   const tick = (ticks[account.id] || {})[item.code]
   const verified = item.position_verified !== false
   const exitDraft = useExitDraft(item)
-  const avg = verified ? Number(item.position?.avg_price || 0) : 0
-  const { lines, drag } = useExitLines(exitDraft.draft, avg, item.trailing)
+  const avg = exitAvg(item)
+  const { lines, drag } = useExitLines(exitDraft.draft, avg, item.trailing,
+    item.ex_adjust ? '평단(권리락 보정)' : '평단')
   const mode = cardMode(item, job)
   const sched = exSchedule(job)
   const [gapOpen, setGapOpen] = useState(false)
@@ -488,7 +505,8 @@ function BonusTradeCard({ account, item, job }) {
         <ManualTradePanel account={account.id} code={item.code} position={item.position}
           verified={verified} tick={tick} />
         <ManualExits account={account.id} code={item.code} position={item.position}
-          verified={verified} tick={tick} exitDraft={exitDraft} trailing={item.trailing} />
+          verified={verified} tick={tick} exitDraft={exitDraft} trailing={item.trailing}
+          exAdjust={item.ex_adjust} />
       </div>
     </div>
   )
