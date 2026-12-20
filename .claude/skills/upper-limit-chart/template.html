@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>상한가 종목 일봉 차트</title>
+<script>/*__LIB__*/</script>
+<style>
+:root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#687083; --line:#e3e6ec; --accent:#1565c0;
+  --up:#d32f2f; --down:#1565c0; --sel:#eaf1fc; --limit:#b45309; }
+* { box-sizing:border-box; }
+body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+  font:14px/1.45 "Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+header { padding:10px 18px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:4px 14px; align-items:baseline; flex-wrap:wrap; }
+h1 { font-size:16px; margin:0; } header p { margin:0; color:var(--muted); font-size:12.5px; }
+.layout { flex:1; min-height:0; display:grid; grid-template-columns:290px minmax(0,1fr); }
+aside { border-right:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+.tools { padding:10px; display:grid; grid-template-columns:1fr 1fr; gap:6px; border-bottom:1px solid var(--line); }
+.tools input { grid-column:1/-1; }
+input,select,button { font:inherit; font-size:13px; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 8px; min-width:0; }
+button { cursor:pointer; } button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+#count { padding:5px 12px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); }
+#list { overflow:auto; flex:1; }
+.item { padding:7px 12px; border-bottom:1px solid var(--line); cursor:pointer; content-visibility:auto; contain-intrinsic-size:auto 56px; }
+.item:hover { background:var(--sel); } .item.on { background:var(--sel); box-shadow:inset 3px 0 0 var(--accent); }
+.row { display:flex; justify-content:space-between; gap:8px; } .row b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sub { color:var(--muted); font-size:12px; } .num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pos { color:var(--up); } .neg { color:var(--down); }
+main { display:flex; flex-direction:column; min-height:0; min-width:0; padding:12px 16px; gap:8px; background:var(--panel); }
+.title { display:flex; align-items:baseline; gap:4px 12px; flex-wrap:wrap; } h2 { margin:0; font-size:20px; }
+.cap { font-size:16px; font-weight:700; }
+.stats { display:flex; gap:4px 18px; flex-wrap:wrap; font-size:13px; } .stats span span { color:var(--muted); margin-right:5px; }
+.events { display:flex; gap:5px; flex-wrap:wrap; max-height:64px; overflow:auto; }
+.events button { font-size:12px; padding:2px 8px; color:var(--limit); border-color:#ecd3b5; }
+.bar { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap; }
+.legend { display:flex; gap:2px 12px; flex-wrap:wrap; font-size:12px; }
+.legend label { cursor:pointer; white-space:nowrap; } .legend input { margin:0 4px 0 0; vertical-align:-2px; padding:0; }
+.seg { display:inline-flex; } .seg button { font-size:12px; padding:0 8px; border-radius:0; } .seg button:first-child { border-radius:6px 0 0 6px; } .seg button:last-child { border-radius:0 6px 6px 0; border-left:0; }
+#hint { color:var(--muted); font-size:12px; }
+.wrap { position:relative; flex:1; min-height:300px; } #chart { position:absolute; inset:0; }
+.mwrap { position:relative; height:140px; flex:none; border-top:1px solid var(--line); margin-top:-8px; } #macd { position:absolute; inset:0; }
+#mval { position:absolute; left:6px; top:3px; z-index:2; pointer-events:none; font-size:11.5px; font-variant-numeric:tabular-nums; display:flex; gap:10px; }
+.wrap.measuring { cursor:crosshair; }
+svg.measure { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }
+.mlabel,.binfo { position:absolute; pointer-events:none; display:none; background:var(--panel); white-space:nowrap; font-size:12px; font-variant-numeric:tabular-nums; }
+.mlabel { z-index:6; border:1px solid currentColor; border-radius:6px; padding:2px 7px; font-weight:600; }
+.binfo { z-index:5; border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.14); padding:7px 10px; line-height:1.5; }
+.binfo table { border-collapse:collapse; } .binfo td { padding:0 0 0 12px; text-align:right; }
+.binfo td:first-child { padding:0; text-align:left; color:var(--muted); } .binfo .h { font-weight:600; } .binfo .sep td { border-top:1px solid var(--line); }
+#note { color:var(--muted); font-size:12px; }
+@media (max-width:760px) { body { height:auto; } .layout { display:block; } aside { border:0; } #list { max-height:190px; } .wrap { height:60vh; flex:none; } }
+</style>
+</head>
+<body>
+<header><h1 id="h"></h1><p id="hp"></p></header>
+<div class="layout">
+  <aside>
+    <div class="tools">
+      <input id="q" type="search" placeholder="종목명·코드 검색" aria-label="종목명·코드 검색">
+      <select id="mk" aria-label="시장"><option value="">전체 시장</option><option value="KOSPI">코스피</option><option value="KOSDAQ">코스닥</option></select>
+      <select id="sort" aria-label="정렬"><option value="recent">최근 상한가순</option><option value="old">오래된 상한가순</option><option value="cap">시가총액순</option>
+        <option value="up">이후 상승률순</option><option value="down">이후 하락률순</option><option value="n">상한가 횟수순</option></select>
+    </div>
+    <div id="count"></div><div id="list"></div>
+  </aside>
+  <main>
+    <div class="title" id="title"></div>
+    <div class="stats" id="stats"></div>
+    <div class="events" id="events"></div>
+    <div class="bar"><button id="bm">변화율 측정</button><button id="bi">봉 정보</button>
+      <button id="vs">상한가 이후</button><button id="va">이전 봉 포함</button>
+      <div class="legend" id="legend"></div><span id="hint"></span></div>
+    <div class="wrap" id="wrap"><div id="chart"></div></div>
+    <div class="mwrap" id="mwrap"><div id="macd"></div><div id="mval"></div></div>
+    <div id="note"></div>
+  </main>
+</div>
+<script>
+const META = /*__META__*/null, DATA = /*__DATA__*/null;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const UP = css('--up'), DOWN = css('--down'), LIMIT = css('--limit');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const ymd = s => `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}`, md = s => `${+s.slice(4,6)}/${+s.slice(6,8)}`;
+const fmt = n => Math.round(n).toLocaleString('ko-KR');
+const pct = x => (x >= 0 ? '+' : '') + (x * 100).toFixed(2) + '%', cls = x => x >= 0 ? 'pos' : 'neg';
+const colored = x => `<b class="num ${cls(x)}">${pct(x)}</b>`;
+function won(v) { // 원 → 조/억
+  const e = Math.round(v / 1e8); if (e >= 10000) { const r = e % 10000; return `${Math.floor(e/10000).toLocaleString()}조${r ? ' ' + r.toLocaleString() + '억' : ''}`; }
+  return e >= 10 ? `${e.toLocaleString()}억` : `${(v / 1e8).toFixed(1)}억`;
+}
+// Bach indicators.js와 같은 정의
+const MAS = [[5,'#2962FF'],[10,'#FF4FA3'],[20,'#FF9800'],[60,'#26A65B']], ENV = { n: 20, pct: 10, color: '#8D6E63' };
+const sma = (bars, n) => { let s = 0; return bars.map((b, i) => { s += b[4]; if (i >= n) s -= bars[i-n][4]; return i >= n - 1 ? s / n : null; }); };
+
+DATA.forEach(s => {
+  const ix = new Map(s.bars.map((b, i) => [b[0], i]));
+  s.ei = s.events.map(e => ix.get(e.d)); s.first = s.ei[0]; s.lastE = s.ei.at(-1);
+  const eb = s.bars[s.lastE]; s.base = eb[6] || eb[4]; // 상한가일 정규장 종가
+  s.since = s.bars.at(-1)[4] / s.base - 1;
+});
+$('h').textContent = `상한가 종목 일봉 — ${META.start} ~ ${ymd(META.last)}`;
+$('hp').textContent = `${META.n}종목 · 상한가 ${META.events}건 · ${META.sessions}거래일 · ↑↓ 종목 이동`;
+
+const wrap = $('wrap'), LC = LightweightCharts;
+const ch = LC.createChart($('chart'), {
+  autoSize: true, layout: { background: { color: '#ffffff' }, textColor: '#333', fontSize: 11 },
+  grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } }, crosshair: { mode: 0 },
+  rightPriceScale: { borderColor: '#ddd', minimumWidth: 80, scaleMargins: { top: .08, bottom: .26 } },
+  timeScale: { borderColor: '#ddd', rightOffset: 2, minBarSpacing: 1 }, localization: { locale: 'ko-KR', dateFormat: 'yyyy-MM-dd' },
+});
+const pf = { type: 'custom', formatter: p => p < 0 ? '' : fmt(p), minMove: 1 }; // 거래량 자리로 비운 아래쪽의 음수 눈금은 숨김
+const vol = ch.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+ch.priceScale('vol').applyOptions({ scaleMargins: { top: .8, bottom: 0 } });
+const lineOpt = color => ({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf });
+const envS = [0, 1].map(() => ch.addLineSeries(lineOpt(ENV.color)));
+const maS = MAS.map(m => ch.addLineSeries(lineOpt(m[1])));
+const cs = ch.addCandlestickSeries({ upColor: UP, downColor: DOWN, borderVisible: false, wickUpColor: UP, wickDownColor: DOWN, priceFormat: pf });
+let cur = null, ma = [], shown = [];
+
+// MACD(빠른, 느린, 시그널): MACD = EMA빠른 − EMA느린, 시그널 = MACD의 EMA9, 오실레이터 = MACD − 시그널.
+// 별도 차트를 아래에 두고 시간축·십자선을 맞춘다(lightweight-charts 4.x에는 칸 나누기가 없다).
+const MACD = { fast: 5, slow: 20, sig: 9, line: '#EF6C00', signal: '#8E24AA', plus: '#FFB99A', minus: '#9FD8EF' };
+const MACD_SETS = [[5, 20, 9], [12, 26, 9]]; // 단기(기본) / 표준
+const setMacd = k => { [MACD.fast, MACD.slow, MACD.sig] = MACD_SETS[k]; };
+let macdSet = 0;
+try { if (localStorage.getItem('ulChartMacd') === '1') macdSet = 1; } catch (_) { /* 저장소를 못 쓰면 기본값 */ }
+setMacd(macdSet);
+const ema = (a, n) => { const k = 2 / (n + 1); let e = null; return a.map(v => e = e == null ? v : v * k + e * (1 - k)); };
+function macdOf(bars) {
+  const c = bars.map(b => b[4]), f = ema(c, MACD.fast), l = ema(c, MACD.slow), m = f.map((v, i) => v - l[i]), g = ema(m, MACD.sig);
+  // 상장 초기처럼 봉이 모자란 앞 구간은 비운다
+  const a = MACD.slow - 1, b = a + MACD.sig - 1;
+  return m.map((v, i) => ({ m: i >= a ? v : null, s: i >= b ? g[i] : null, o: i >= b ? v - g[i] : null }));
+}
+const fmtM = v => v == null ? '—' : v.toLocaleString('ko-KR', { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 });
+const mc = LC.createChart($('macd'), {
+  autoSize: true, layout: { background: { color: '#ffffff' }, textColor: '#333', fontSize: 11, attributionLogo: false },
+  grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } }, crosshair: { mode: 0 },
+  rightPriceScale: { borderColor: '#ddd', minimumWidth: 80, scaleMargins: { top: .16, bottom: .06 } },
+  timeScale: { visible: false, rightOffset: 2, minBarSpacing: 1 }, localization: { locale: 'ko-KR', dateFormat: 'yyyy-MM-dd' },
+});
+const mf = { type: 'custom', formatter: fmtM, minMove: .01 };
+const mo = mc.addHistogramSeries({ priceFormat: mf, base: 0, priceLineVisible: false, lastValueVisible: false });
+const [ml, mg] = [MACD.line, MACD.signal].map(color => mc.addLineSeries({ ...lineOpt(color), priceFormat: mf }));
+mo.createPriceLine({ price: 0, color: '#999', lineWidth: 1, lineStyle: 0, axisLabelVisible: false });
+let macd = [];
+function showMacd(i) {
+  const v = macd[i] || macd.at(-1); if (!v) return;
+  $('mval').innerHTML = `<span class="sub">MACD(${MACD.fast}, ${MACD.slow}, ${MACD.sig})</span><span style="color:${MACD.line}">MACD ${fmtM(v.m)}</span>`
+    + `<span style="color:${MACD.signal}">시그널 ${fmtM(v.s)}</span><span>오실레이터 <b class="${cls(v.o ?? 0)}">${fmtM(v.o)}</b></span>`;
+}
+function drawMacd() {
+  if (!cur) return;
+  macd = macdOf(cur.bars);
+  // 시간축 순번이 위 차트와 같도록 값이 없는 봉도 자리를 채운다
+  const put = (k, f) => macd.map((v, i) => { const time = ymd(cur.bars[i][0]); return v[k] == null ? { time } : { time, value: v[k], ...f?.(v[k]) }; });
+  mo.setData(put('o', v => ({ color: v >= 0 ? MACD.plus : MACD.minus }))); ml.setData(put('m')); mg.setData(put('s')); showMacd(-1);
+}
+const setRange = g => { ch.timeScale().setVisibleLogicalRange(g); mc.timeScale().setVisibleLogicalRange(g); };
+// 마우스가 있는 쪽의 움직임만 다른 쪽에 전한다(서로 되먹이지 않게)
+let lead = ch;
+$('mwrap').addEventListener('pointerenter', () => { lead = mc; }); $('mwrap').addEventListener('pointerleave', () => { lead = ch; });
+[[ch, mc, () => mo], [mc, ch, () => cs]].forEach(([a, b, target]) => {
+  a.timeScale().subscribeVisibleLogicalRangeChange(g => { if (g && lead === a) b.timeScale().setVisibleLogicalRange(g); });
+  a.subscribeCrosshairMove(p => {
+    if (lead !== a) return;
+    const i = p.logical == null || !p.point ? -1 : Math.round(p.logical), bar = cur?.bars[i];
+    showMacd(i);
+    if (bar) b.setCrosshairPosition(a === ch ? macd[i].o ?? 0 : bar[4], ymd(bar[0]), target()); else b.clearCrosshairPosition();
+  });
+});
+
+$('legend').innerHTML = MAS.map(([n, c], i) => `<label style="color:${c}"><input type="checkbox" checked data-k="${i}">MA${n}</label>`).join('')
+  + `<label style="color:${ENV.color}"><input type="checkbox" checked data-k="e">Envelope(20, ±10%)</label>`
+  + `<label style="color:${MACD.line}"><input type="checkbox" checked data-k="m">MACD</label><span class="seg" id="mset">`
+  + MACD_SETS.map((m, k) => `<button data-s="${k}" class="${k === macdSet ? 'on' : ''}" aria-pressed="${k === macdSet}" title="${k ? '표준 설정' : '단기 설정'}">${m.join('·')}</button>`).join('') + '</span>';
+$('mset').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  macdSet = +b.dataset.s; setMacd(macdSet);
+  try { localStorage.setItem('ulChartMacd', macdSet); } catch (_) { /* 이번 화면에서만 유지 */ }
+  document.querySelectorAll('#mset button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+  drawMacd();
+};
+$('legend').onchange = e => { const k = e.target.dataset.k;
+  if (k === 'm') { $('mwrap').style.display = e.target.checked ? '' : 'none'; return; }
+  (k === 'e' ? envS : [maS[+k]]).forEach(s => s.applyOptions({ visible: e.target.checked })); };
+
+function view(all) {
+  if (!cur) return;
+  const n = cur.bars.length, from = all ? 0 : Math.max(0, cur.first - 5);
+  ch.priceScale('right').applyOptions({ autoScale: true });
+  // 최근 상한가라 봉이 몇 개뿐이면 캔들이 지나치게 넓어지지 않게 앞쪽을 더 보인다
+  setRange({ from: Math.min(from, Math.max(-5, n - 30)) - .5, to: n + 1 });
+}
+$('vs').onclick = () => view(false); $('va').onclick = () => view(true);
+
+function select(s) {
+  cur = s; clearMeasure(); box.style.display = 'none';
+  document.querySelectorAll('.item').forEach(n => n.classList.toggle('on', n.dataset.c === s.code));
+  document.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' });
+  const B = s.bars, T = B.map(b => ymd(b[0])), L = B.at(-1), P = B.at(-2);
+  cs.setData(B.map((b, i) => ({ time: T[i], open: b[1], high: b[2], low: b[3], close: b[4] })));
+  vol.setData(B.map((b, i) => ({ time: T[i], value: b[5], color: b[4] >= b[1] ? 'rgba(211,47,47,.35)' : 'rgba(21,101,192,.35)' })));
+  ma = MAS.map(m => sma(B, m[0]));
+  const pts = (a, k = 1) => a.flatMap((v, i) => v == null ? [] : [{ time: T[i], value: v * k }]);
+  ma.forEach((a, i) => maS[i].setData(pts(a)));
+  const mid = sma(B, ENV.n); envS[0].setData(pts(mid, 1 + ENV.pct / 100)); envS[1].setData(pts(mid, 1 - ENV.pct / 100));
+  drawMacd();
+  cs.setMarkers(s.ei.map(i => ({ time: T[i], position: 'aboveBar', color: LIMIT, shape: 'arrowDown', text: '상' })));
+  const since = B.slice(s.lastE + 1), base = s.base;
+  $('title').innerHTML = `<h2>${esc(s.name)}</h2><span class="sub">${s.code} · ${s.market === 'KOSPI' ? '코스피' : '코스닥'}${s.gone ? ' · 상장폐지' : ''}</span>
+    <span class="cap num">시가총액 ${won(s.cap)}</span><span class="sub">${ymd(s.capDate)} 정규장 종가 기준</span>`;
+  $('stats').innerHTML = `<span><span>${s.gone ? '마지막 종가' : '현재가'}</span><b class="num">${fmt(L[4])}원</b> ${P ? colored(L[4] / P[4] - 1) : ''}</span>`
+    + `<span><span>마지막 상한가(${md(s.events.at(-1).d)}) 종가 대비</span>${since.length ? colored(s.since) : '당일'}</span>`
+    + (since.length ? `<span><span>이후 최고</span>${colored(Math.max(...since.map(b => b[2])) / base - 1)}</span><span><span>이후 최저</span>${colored(Math.min(...since.map(b => b[3])) / base - 1)}</span><span><span>경과</span><b class="num">${since.length}거래일</b></span>` : '');
+  $('events').innerHTML = s.events.map((e, i) => `<button data-i="${s.ei[i]}" title="거래대금 ${won(e.amt)} · 클릭하면 그 봉으로 이동">상한가 ${md(e.d)} +${e.pct.toFixed(2)}% · 시총 ${won(e.cap)}</button>`).join('');
+  $('note').textContent = (s.gone ? '상장폐지 종목이라 KRX 일별시세(수정 전 가격)를 사용. ' : '키움 수정주가 일봉(Bach와 동일). 9월 14일부터 봉의 종가에 시간외 체결이 섞여, 정규장 종가와 다르면 봉 정보에 따로 표시. ')
+    + '상 = 정규장 종가 상한가(+29~30%). 왼쪽으로 끌면 상한가 이전 봉, 휠은 확대·축소.';
+  view(false);
+}
+$('events').onclick = e => { const b = e.target.closest('button'); if (!b) return; const i = +b.dataset.i;
+  setRange({ from: i - 15, to: i + 25 }); };
+
+// 봉 정보
+const box = document.createElement('div'); box.className = 'binfo'; wrap.append(box);
+let info = true; $('bi').classList.add('on');
+$('bi').onclick = () => { info = !info; $('bi').classList.toggle('on', info); box.style.display = 'none'; };
+ch.subscribeCrosshairMove(p => {
+  const i = p.logical == null ? -1 : Math.round(p.logical), B = cur?.bars;
+  if (!info || !p.point || !B || i < 0 || i >= B.length) { box.style.display = 'none'; return; }
+  const [d, o, h, l, c, v, reg] = B[i], pc = i ? B[i-1][4] : 0, pv = i ? B[i-1][5] : 0;
+  const rel = (x, b) => b ? ` <span class="${cls(x / b - 1)}">(${pct(x / b - 1)})</span>` : '';
+  const row = (k, x, sep) => `<tr${sep ? ' class="sep"' : ''}><td>${k}</td><td>${x}</td></tr>`;
+  const ev = cur.events.find(e => e.d === d), wd = '일월화수목금토'[new Date(ymd(d) + 'T00:00Z').getUTCDay()];
+  box.innerHTML = `<div class="h">${ymd(d)} (${wd})${ev ? ` <span style="color:${LIMIT}">상한가</span>` : ''}</div><table>`
+    + row('시가', fmt(o) + rel(o, pc)) + row('고가', fmt(h) + rel(h, pc)) + row('저가', fmt(l) + rel(l, pc)) + row('종가', fmt(c) + rel(c, pc))
+    + (reg ? row('정규장 종가', fmt(reg)) : '')
+    + row('거래량', fmt(v) + (pv ? ` (전일 ${pct(v / pv - 1)})` : '')) + (ev ? row('시가총액', won(ev.cap)) : '')
+    + MAS.map(([n], k) => ma[k][i] == null ? '' : row('MA' + n, fmt(ma[k][i]) + rel(ma[k][i], c), k === 0)).join('')
+    + (ma[2][i] == null ? '' : row('Env 상단', fmt(ma[2][i] * 1.1) + rel(ma[2][i] * 1.1, c)) + row('Env 하단', fmt(ma[2][i] * .9) + rel(ma[2][i] * .9, c)))
+    + (macd[i].m == null ? '' : row('MACD', fmtM(macd[i].m), true) + row('시그널', fmtM(macd[i].s)) + row('오실레이터', fmtM(macd[i].o)))
+    + '</table>' + (pc ? '<div class="sub">시·고·저·종가는 전일 종가 대비, 선은 이 봉 종가 대비</div>' : '');
+  box.style.display = 'block';
+  const w = box.offsetWidth, H = box.offsetHeight; let x = p.point.x + 18, y = p.point.y + 18;
+  if (x + w > wrap.clientWidth - 65) x = p.point.x - w - 18;
+  box.style.left = Math.max(0, x) + 'px'; box.style.top = Math.max(0, Math.min(y, wrap.clientHeight + $('mwrap').offsetHeight - H)) + 'px';
+});
+
+// 변화율 측정: 두 지점 클릭, 먼저 찍은 순서와 무관하게 왼쪽 → 오른쪽 변화율
+const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), lab = document.createElement('div');
+svg.classList.add('measure'); lab.className = 'mlabel'; wrap.append(svg, lab);
+let mOn = false, pts = [], hov = null;
+const hint = () => $('hint').textContent = !mOn ? '' : pts.length === 0 ? '첫 지점을 클릭하세요 (시·고·저·종가 근처면 그 가격에 붙음)'
+  : pts.length === 1 ? '두 번째 지점을 클릭하세요 (Esc: 취소)' : '다시 클릭하면 새로 측정 (Esc: 지우기)';
+function clearMeasure() { pts = []; hov = null; hint(); draw(); }
+$('bm').onclick = () => { mOn = !mOn; $('bm').classList.toggle('on', mOn); wrap.classList.toggle('measuring', mOn); clearMeasure(); };
+function snap(p) {
+  if (!p.point || p.logical == null) return null;
+  let price = cs.coordinateToPrice(p.point.y), best = 8; const i = Math.round(p.logical), b = cur.bars[i];
+  if (b) for (const v of b.slice(1, 5)) { const d = Math.abs(cs.priceToCoordinate(v) - p.point.y); if (d < best) { best = d; price = v; } }
+  return price > 0 ? { i, price } : null;
+}
+function draw() {
+  svg.replaceChildren(); lab.style.display = 'none';
+  const a = pts[0], b = pts[1] || hov; if (!a) return;
+  const xy = p => [ch.timeScale().logicalToCoordinate(p.i), cs.priceToCoordinate(p.price)];
+  const add = (t, o) => { const n = document.createElementNS(NS, t); for (const k in o) n.setAttribute(k, o[k]); svg.append(n); };
+  const dot = (p, c) => add('circle', { cx: p[0], cy: p[1], r: 4, fill: c });
+  if (!b) { const p = xy(a); if (p[0] != null) dot(p, '#333'); return; }
+  const [l, r] = b.i >= a.i ? [a, b] : [b, a], pl = xy(l), pr = xy(r), g = r.price / l.price - 1, col = g >= 0 ? UP : DOWN;
+  if ([...pl, ...pr].some(v => v == null)) return;
+  add('line', { x1: pl[0], y1: pl[1], x2: pr[0], y2: pr[1], stroke: col, 'stroke-width': 2, 'stroke-dasharray': pts[1] ? '' : '5 4' });
+  dot(pl, col); dot(pr, col);
+  lab.style.color = col; lab.textContent = `${pct(g)}  ${fmt(l.price)} → ${fmt(r.price)} · ${r.i - l.i}거래일`; lab.style.display = 'block';
+  let x = pr[0] + 10; if (x + lab.offsetWidth > wrap.clientWidth - 60) x = pr[0] - lab.offsetWidth - 10;
+  // 봉 정보 상자(커서 오른쪽 아래)와 겹치지 않게 위쪽에 둔다
+  lab.style.left = Math.max(0, x) + 'px'; lab.style.top = Math.max(0, pr[1] - lab.offsetHeight - 10) + 'px';
+}
+// 차트 라이브러리의 클릭 이벤트는 빠르게 이어진 두 번째 클릭을 삼켜서 직접 받는다(5px 넘게 움직이면 끌기)
+let downAt = null;
+$('chart').addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; }, true);
+$('chart').addEventListener('click', e => {
+  if (!mOn || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  const r = $('chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (x > ch.timeScale().width() || y > r.height - ch.timeScale().height()) return;
+  const s = snap({ point: { x, y }, logical: ch.timeScale().coordinateToLogical(x) }); if (!s) return;
+  if (pts.length > 1) pts = []; pts.push(s); hov = null; hint(); draw();
+}, true);
+ch.subscribeCrosshairMove(p => { if (mOn && pts.length === 1) hov = snap(p); if (pts.length) draw(); });
+ch.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(draw));
+new ResizeObserver(() => requestAnimationFrame(draw)).observe(wrap);
+
+const SORT = { old: (a, b) => a.events.at(-1).d.localeCompare(b.events.at(-1).d) || b.cap - a.cap,
+  recent: (a, b) => b.events.at(-1).d.localeCompare(a.events.at(-1).d) || b.cap - a.cap, cap: (a, b) => b.cap - a.cap,
+  up: (a, b) => b.since - a.since, down: (a, b) => a.since - b.since, n: (a, b) => b.events.length - a.events.length || b.cap - a.cap };
+function list() {
+  const q = $('q').value.trim().toLowerCase(), m = $('mk').value;
+  shown = DATA.filter(s => (!m || s.market === m) && (!q || s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q))).sort(SORT[$('sort').value]);
+  $('count').textContent = `${shown.length}종목 · 오른쪽 % = 마지막 상한가 종가 대비`;
+  $('list').innerHTML = shown.map(s => `<div class="item${s === cur ? ' on' : ''}" data-c="${s.code}"><div class="row"><b>${esc(s.name)}</b><span class="num ${s.lastE === s.bars.length - 1 ? 'sub' : cls(s.since)}">${s.lastE === s.bars.length - 1 ? '당일' : pct(s.since)}</span></div>
+    <div class="row sub"><span>${md(s.events.at(-1).d)} 상한가${s.events.length > 1 ? ` · ${s.events.length}회` : ''}${s.gone ? ' · 상폐' : ''}</span><span class="num">${won(s.cap)}</span></div></div>`).join('');
+}
+$('list').onclick = e => { const n = e.target.closest('.item'); if (n) select(DATA.find(s => s.code === n.dataset.c)); };
+['q', 'mk', 'sort'].forEach(id => $(id).oninput = () => { list(); if (shown.length && !shown.includes(cur)) select(shown[0]); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') return clearMeasure();
+  if (e.target.tagName === 'SELECT' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  const n = shown[shown.indexOf(cur) + (e.key === 'ArrowDown' ? 1 : -1)]; if (n) { e.preventDefault(); select(n); }
+});
+list(); if (shown.length) select(shown[0]);
+</script>
+</body>
+</html>
