@@ -185,6 +185,9 @@ class ManualItem:
     tp_stage: int = 0
     tp_level: float = 0.0
     peak: float = 0.0
+    # 파일에 마지막으로 쓴 고점과 그 시각(monotonic). 고점은 틱마다 오르므로 몇 초 간격으로 묶어 쓴다.
+    peak_saved: float = 0.0
+    peak_saved_at: float = 0.0
     # 권리락 보정 기록: {"ex_date", "factor", "qty"(권리락 전 보유 — 팔면 줄인다)}. 재시작해도 이어 간다.
     ex_adj: Optional[dict] = None
 
@@ -192,6 +195,9 @@ class ManualItem:
 class ManualTradeManager:
     # 고빈도 틱마다 계좌 잔고를 조회하지 않는다(KiwoomBroker 2초 캐시와 별개로 한 번 더 줄인다).
     STOP_CHECK_SEC = 1.0
+    # 부분 익절 뒤 고점 저장 간격. 저장하지 않으면 재시작 때 마지막 저장값으로 돌아가 매도선이 낮아진다
+    # (2026-12-16 슈피겐코리아: 고점 14,300이 재시작으로 13,910이 돼 12/18 매도선 12,870 대신 본전에서 팔림).
+    PEAK_SAVE_SEC = 5.0
 
     def __init__(self, hub: "Hub") -> None:
         self.hub = hub
@@ -258,6 +264,8 @@ class ManualTradeManager:
     def persist(self) -> None:
         if self._restoring:
             return
+        for it in self.items.values():
+            it.peak_saved = it.peak
         data = {"items": [
             {"code": it.code, "name": it.name, "origin": it.origin, "notice": it.notice,
              "created_at": it.created_at,
@@ -305,6 +313,7 @@ class ManualTradeManager:
                                 tp_level=float(entry.get("tp_level") or 0),
                                 peak=float(entry.get("peak") or 0),
                                 ex_adj=entry.get("ex_adj") or None)
+                it.peak_saved = it.peak
                 self.items[code] = it
                 self._start_loop(it)
         finally:
@@ -520,9 +529,13 @@ class ManualTradeManager:
         if (not (it.stop.enabled or it.take_profit.enabled) or it.exit_triggered
                 or not self.hub.clock.is_open() or tick.price <= 0):
             return
+        now = time.monotonic()
         if it.tp_stage == 1 and tick.price > it.peak:
             it.peak = tick.price  # 고점은 매 틱 따라간다(잔고 조회 간격과 무관)
-        now = time.monotonic()
+        if it.tp_stage == 1 and it.peak > it.peak_saved and now - it.peak_saved_at >= self.PEAK_SAVE_SEC:
+            # 새 고점을 묶어 저장한다 — 마지막 고점 뒤 틱이 없더라도 장 마감·종료 때 close()가 쓴다.
+            it.peak_saved_at = now
+            self.persist()
         if now - it.exit_checked_at < self.STOP_CHECK_SEC:
             return
         it.exit_checked_at = now
@@ -667,3 +680,5 @@ class ManualTradeManager:
     async def close(self) -> None:
         for it in list(self.items.values()):
             await self._stop_loop(it)
+        if any(it.peak > it.peak_saved for it in self.items.values()):
+            self.persist()  # 저장 간격 안에 오른 마지막 고점

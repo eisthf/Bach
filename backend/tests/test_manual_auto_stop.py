@@ -263,6 +263,49 @@ async def test_rest_trailing_line_follows_peak(mock_hub):
     assert any("트레일링 익절" in t for t in manager.logs())
 
 
+async def test_rest_peak_is_saved_and_survives_restart(mock_hub):
+    """부분 익절 뒤 오른 고점은 몇 초 간격으로 저장돼 재시작해도 매도선이 낮아지지 않는다."""
+    hub, manager, it = await half_sold(mock_hub)
+    mt = hub.manual_trades
+    saved = []
+    real_persist = mt.persist
+    mt.persist = lambda: (real_persist(), saved.append(it.peak))[0]
+    it.peak_saved_at = 0.0
+    await run(hub, it, 11_500.0)
+    assert saved[-1] == 11_500, "새 고점은 저장된다"
+    await run(hub, it, 12_000.0 - 1)                 # 저장 간격(5초) 안의 새 고점은 아직 쓰지 않는다
+    assert saved[-1] == 11_500 and it.peak == 11_999
+    it.peak_saved_at -= mt.PEAK_SAVE_SEC
+    await run(hub, it, 11_900.0)                     # 고점이 아닌 틱이라도 밀린 고점을 쓴다
+    assert saved[-1] == 11_999
+    await run(hub, it, 11_950.0)
+    assert len(saved) == 2, "고점이 그대로면 다시 쓰지 않는다"
+
+    # 재시작: 저장된 항목으로 복원하면 고점·매도선이 그대로다
+    entry = next(e for e in json.loads(mt._path.read_text(encoding="utf-8"))["items"] if e["code"] == "005930")
+    assert entry["peak"] == 11_999
+    await mt._stop_loop(it)
+    del mt.items["005930"]
+    mt.restore([entry])
+    again = mt.items["005930"]
+    assert (again.tp_stage, again.peak, again.peak_saved) == (1, 11_999, 11_999)
+    assert mt.payload("005930")["trailing"]["line"] == pytest.approx(11_999 * 0.9)
+    await mt._stop_loop(again)
+
+
+async def test_close_saves_peak_inside_save_interval(mock_hub):
+    hub, manager, it = await half_sold(mock_hub)
+    mt = hub.manual_trades
+    it.peak_saved_at = 0.0
+    await run(hub, it, 11_500.0)
+    await run(hub, it, 11_800.0)                     # 간격 안이라 아직 안 씀
+    assert it.peak_saved == 11_500
+    await mt.close()
+    assert it.peak_saved == 11_800
+    entry = json.loads(mt._path.read_text(encoding="utf-8"))["items"][0]
+    assert entry["peak"] == 11_800
+
+
 async def test_rest_floor_is_breakeven(mock_hub):
     hub, manager, it = await half_sold(mock_hub)
     await run(hub, it, 10_050.0)                     # 고점 11,000 × 0.9 = 9,900 < 본전 10,000
