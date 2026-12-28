@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional
 
 from .market_clock import now_kst
 from .models import Position, Tick
+from .trade_history import _day
 
 if TYPE_CHECKING:
     from .hub import Hub
@@ -190,6 +191,8 @@ class ManualItem:
     peak_saved_at: float = 0.0
     # 권리락 보정 기록: {"ex_date", "factor", "qty"(권리락 전 보유 — 팔면 줄인다)}. 재시작해도 이어 간다.
     ex_adj: Optional[dict] = None
+    # 손절·익절을 마지막으로 저장한 날. 권리락일 이후에 저장한 라인은 이미 권리락 후 가격이라 나누지 않는다.
+    exits_day: str = ""
 
 
 class ManualTradeManager:
@@ -271,7 +274,8 @@ class ManualTradeManager:
              "created_at": it.created_at,
              "stop": it.stop.to_dict(), "take_profit": it.take_profit.to_dict(),
              "tp_stage": it.tp_stage, "tp_level": it.tp_level, "peak": it.peak,
-             **({"ex_adj": it.ex_adj} if it.ex_adj else {})}
+             **({"ex_adj": it.ex_adj} if it.ex_adj else {}),
+             **({"exits_day": it.exits_day} if it.exits_day else {})}
             for it in self.items.values()
         ]}
         try:
@@ -312,7 +316,8 @@ class ManualTradeManager:
                                 tp_stage=int(entry.get("tp_stage") or 0),
                                 tp_level=float(entry.get("tp_level") or 0),
                                 peak=float(entry.get("peak") or 0),
-                                ex_adj=entry.get("ex_adj") or None)
+                                ex_adj=entry.get("ex_adj") or None,
+                                exits_day=str(entry.get("exits_day") or ""))
                 it.peak_saved = it.peak
                 self.items[code] = it
                 self._start_loop(it)
@@ -384,6 +389,12 @@ class ManualTradeManager:
         it = self._get(code)
         new_stop = ExitRule.parse(stop, "stop", 5.0)
         new_tp = ExitRule.parse(take_profit, "take_profit", 10.0)
+        info = self._ex_pending(it)
+        if info is not None and it.exits_day < info["ex_date"]:
+            # 권리락 전에 저장한 라인을 고치지 않고 그대로 다시 저장한 쪽만 권리락 후 가격으로 바꾼다.
+            for new, old in ((new_stop, it.stop), (new_tp, it.take_profit)):
+                if new.mode == old.mode == "price" and new.price == old.price > 0:
+                    new.price = round(new.price / (1 + info["ratio"]))
         if new_stop.enabled and new_tp.enabled:
             try:
                 avg = self.basis_avg(it, self.hub.broker.position(code))
@@ -401,6 +412,7 @@ class ManualTradeManager:
     def _apply_exits(self, it: ManualItem, stop: ExitRule, take_profit: ExitRule) -> None:
         # 부분 익절 뒤 트레일링은 익절을 끄지 않는 한 이어 간다(비율·선을 고쳐도 남은 절반은 그대로 관리).
         it.stop, it.take_profit = stop, take_profit
+        it.exits_day = self._today()
         if not take_profit.enabled:
             it.tp_stage, it.tp_level, it.peak = 0, 0.0, 0.0
         it.exit_triggered = False
@@ -425,30 +437,52 @@ class ManualTradeManager:
         bonus = getattr(self.hub, "bonus_trades", None)
         return bonus.ex_rights(code) if bonus is not None else None
 
-    def _sync_ex_rights(self, it: ManualItem, pos: Position) -> None:
-        """권리락일 첫 판정: 보정 기록을 만들고 권리락 전 가격들을 한 번 나눈다. 판 수량은 기록에서 줄인다."""
-        info = self._ex_info(it.code)
+    def _ex_period(self, code: str) -> Optional[dict]:
+        """권리락일부터 신주 상장 전까지면 권리락 일정, 아니면 None."""
+        info = self._ex_info(code)
         today = self._today()
         if (info is None or info["ratio"] <= 0 or not info["ex_date"] or today < info["ex_date"]
                 or (info["listing_date"] and today >= info["listing_date"])):
+            return None
+        return info
+
+    def _ex_pending(self, it: ManualItem) -> Optional[dict]:
+        """권리락 기간인데 아직 보정 기록이 없으면(가격 라인을 나누기 전) 권리락 일정."""
+        info = self._ex_period(it.code)
+        if info is None or (it.ex_adj is not None and it.ex_adj.get("ex_date") == info["ex_date"]):
+            return None
+        return info
+
+    def _held_before_ex(self, code: str, quantity: int, ex_date: str) -> int:
+        """보유 수량 중 권리락 전부터 든 수량 — 권리락일 이후에 산 수량은 이미 권리락 후 가격이라 뺀다."""
+        since = ex_date.replace("-", "")  # 체결 기록의 날짜는 YYYYMMDD
+        bought = sum(row["qty"] for row in self.hub.trade_history.for_code(code)
+                     if row["side"] == "buy" and _day(row["time"]) >= since)
+        return max(0, quantity - bought)
+
+    def _sync_ex_rights(self, it: ManualItem, pos: Position) -> None:
+        """권리락일 첫 판정: 보정 기록을 만들고 권리락 전 가격들을 한 번 나눈다. 판 수량은 기록에서 줄인다."""
+        info = self._ex_period(it.code)
+        if info is None:
             return
-        if it.ex_adj is not None and it.ex_adj.get("ex_date") == info["ex_date"]:
+        if self._ex_pending(it) is None:
             if 0 <= pos.quantity < it.ex_adj["qty"]:
                 it.ex_adj["qty"] = pos.quantity  # 판 만큼 줄인다 — 다시 늘면 신주 입고·새 매수
                 self.persist()
             return
         factor = 1 + info["ratio"]
-        it.ex_adj = {"ex_date": info["ex_date"], "factor": factor, "qty": max(0, pos.quantity)}
+        it.ex_adj = {"ex_date": info["ex_date"], "factor": factor, "qty": self._held_before_ex(it.code, pos.quantity, info["ex_date"])}
         moved = []
         for side, rule in (("손절", it.stop), ("익절", it.take_profit)):
-            if rule.mode == "price" and rule.price > 0:
+            # 권리락일 이후에 저장한 라인은 보정된 차트를 보고 정한 가격이라 그대로 둔다.
+            if it.exits_day < info["ex_date"] and rule.mode == "price" and rule.price > 0:
                 old, rule.price = rule.price, round(rule.price / factor)
                 moved.append(f"{side} 라인 {old:,.0f}→{rule.price:,.0f}")
         if it.tp_stage == 1:
             it.tp_level, it.peak = it.tp_level / factor, it.peak / factor
             moved.append(f"절반 익절 기준 →{it.tp_level:,.0f}")
         self.persist()
-        self._log(it.code, f"권리락({info['ex_date']}, 1주당 {info['ratio']:g}주) — 보유 {pos.quantity}주의 "
+        self._log(it.code, f"권리락({info['ex_date']}, 1주당 {info['ratio']:g}주) — 권리락 전 보유 {it.ex_adj['qty']}주의 "
                            f"손절·익절 평단을 ÷{factor:g}로 계산"
                            + (f" ({info['listing_date']} 상장 전까지)" if info["listing_date"] else "")
                            + (f", {', '.join(moved)}" if moved else ""),

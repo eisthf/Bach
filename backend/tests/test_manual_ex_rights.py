@@ -16,6 +16,7 @@ def tick(price: float) -> Tick:
 def prepare(mock_hub, monkeypatch, today="2026-12-10", stop=None, take_profit=None, qty=94):
     hub, manager, clock = mock_hub
     mt = hub.manual_trades
+    monkeypatch.setattr(mt, "_today", lambda: "2026-11-25")   # 권리락 전에 산 날 손절·익절을 저장
     mt.add(CODE, "액트로", origin="bonus")
     hub.broker.position = Mock(return_value=Position(code=CODE, quantity=qty, avg_price=10_590.0))
     mt.set_exits(CODE, stop or {"enabled": True, "mode": "pct", "pct": 15},
@@ -127,4 +128,57 @@ async def test_ex_adj_survives_restart(mock_hub, monkeypatch):
     mt.items.clear()
     mt.restore([entry])
     assert mt.items[CODE].ex_adj == {"ex_date": "2026-12-10", "factor": 2.0, "qty": 94}
+    await mt._stop_loop(mt.items[CODE])
+
+
+async def test_line_saved_after_ex_date_is_not_divided(mock_hub, monkeypatch):
+    """액트로 12-28: 보정된 차트를 보고 그은 4,300원은 그대로 — 2,150원이 되면 손절이 작동하지 않는다."""
+    hub, _, it = prepare(mock_hub, monkeypatch, today="2026-12-28", qty=0,
+                         stop={"enabled": False, "mode": "price", "price": 8_910})
+    mt = hub.manual_trades
+    mt.set_exits(CODE, {"enabled": True, "mode": "price", "price": 4_300}, {"enabled": False})
+    await run(hub, it, 4_585.0)
+    assert it.stop.price == 4_300 and it.ex_adj["qty"] == 0
+    monkeypatch.setattr(mt, "_today", lambda: "2026-12-30")    # 신주 상장
+    hub.broker.position.return_value = Position(code=CODE, quantity=94, avg_price=5_295.0)
+    await run(hub, it, 4_310.0)
+    assert not hub.broker.sell.called
+    await run(hub, it, 4_290.0)
+    hub.broker.sell.assert_called_once_with(CODE, 94)
+
+
+async def test_unchanged_old_line_resaved_after_ex_date_is_divided_once(mock_hub, monkeypatch):
+    """권리락 전 라인(8,910)을 고치지 않고 켜면 4,455로 바꿔 저장하고, 뒤이은 판정이 또 나누지 않는다."""
+    hub, _, it = prepare(mock_hub, monkeypatch, today="2026-12-10",
+                         stop={"enabled": False, "mode": "price", "price": 8_910})
+    hub.manual_trades.set_exits(CODE, {"enabled": True, "mode": "price", "price": 8_910},
+                                {"enabled": True, "mode": "price", "price": 6_500})
+    assert it.stop.price == 4_455 and it.take_profit.price == 6_500
+    await run(hub, it, 5_000.0)
+    assert it.stop.price == 4_455 and it.take_profit.price == 6_500
+    assert not hub.broker.sell.called
+
+
+async def test_shares_bought_after_ex_date_use_account_average(mock_hub, monkeypatch):
+    """권리락 뒤에 새로 산 수량은 평단이 이미 권리락 후 가격 — 나누면 익절이 곧바로 잘못 나간다."""
+    from datetime import datetime, timezone
+    hub, _, it = prepare(mock_hub, monkeypatch, today="2026-12-14", qty=100)
+    hub.broker.position.return_value = Position(code=CODE, quantity=100, avg_price=5_000.0)
+    row = {"code": CODE, "side": "buy", "qty": 100, "price": 5_000.0,
+           "time": int(datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc).timestamp())}
+    monkeypatch.setattr(hub.trade_history, "for_code", lambda code: [row])
+    await run(hub, it, 5_010.0)
+    assert not hub.broker.sell.called and it.ex_adj["qty"] == 0
+    assert hub.manual_trades.basis_avg(it, hub.broker.position()) == 5_000
+
+
+async def test_exits_day_survives_restart(mock_hub, monkeypatch):
+    hub, _, it = prepare(mock_hub, monkeypatch)
+    mt = hub.manual_trades
+    mt.persist()
+    entry = next(e for e in mt.load_saved() if e["code"] == CODE)
+    await mt._stop_loop(it)
+    mt.items.clear()
+    mt.restore([entry])
+    assert mt.items[CODE].exits_day == "2026-11-25"
     await mt._stop_loop(mt.items[CODE])
