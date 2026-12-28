@@ -340,6 +340,41 @@ def fetch_quote(token: str, code: str, mock: bool = False) -> Optional[dict]:
     }
 
 
+# 정규장에도 30분마다 한 번만 체결되는(단일가 매매) 지정. ka10100 감리구분(auditInfo)·투자유의(orderWarning).
+# 2026-12-15 한국전자인증(041460): 09:00·09:30·10:00 봉만 있고 IOC 지정가 주문이 거부됨.
+def single_price_reason(info: dict) -> str:
+    """종목정보(ka10100)에서 단일가 매매 사유. 연속 매매면 ""."""
+    audit = str(info.get("auditInfo") or "")
+    warning = str(info.get("orderWarning") or "").strip()
+    if "거래정지" in audit:
+        return "거래정지"
+    if "단기과열" in audit or warning == "3":
+        return "단기과열종목"
+    if warning == "2":
+        return "정리매매"
+    if "관리종목" in audit:
+        return "관리종목"
+    return ""
+
+
+def fetch_stock_info(token: str, code: str, mock: bool = False) -> Optional[dict]:
+    """ka10100 종목정보: 감리구분·투자유의와 단일가 매매 사유. 실패하면 None."""
+    url = f"{rest_host(mock)}/api/dostk/stkinfo"
+    headers = {"Content-Type": "application/json;charset=UTF-8",
+               "authorization": f"Bearer {token}", "api-id": "ka10100"}
+    resp = _post(url, headers, {"stk_cd": code}, timeout=10, retries=3)
+    if resp is None or resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+    if data.get("return_code") != 0:
+        return None
+    return {"audit": str(data.get("auditInfo") or ""), "warning": str(data.get("orderWarning") or ""),
+            "single_price": single_price_reason(data)}
+
+
 def fetch_price_limits(token: str, code: str, mock: bool = False) -> Optional[dict]:
     """ka10001 당일 공식 기준가·상한가·하한가. 실패하거나 값이 없으면 None.
 

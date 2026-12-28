@@ -83,6 +83,14 @@ class DataProvider(ABC):
         """
         return None
 
+    def trading_status(self, code: str) -> dict | None:
+        """당일 매매 방식 ``{"audit", "warning", "single_price"}``. ``single_price``는 정규장에도 30분마다
+        한 번만 체결되는 단일가 매매의 사유(단기과열종목·관리종목·정리매매·거래정지), 연속 매매면 "".
+
+        제공 못 하면 None → 호출측은 연속 매매로 보고 진행한다.
+        """
+        return None
+
     def auction_quote(self, code: str) -> dict | None:
         """단일가 매수 판단용 ``{"base", "upper", "price", "expected", "expected_qty"}``.
 

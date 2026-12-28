@@ -8,7 +8,8 @@ AUTO_TRADING 상태의 종목에 대해 틱마다 ``on_tick``이 호출된다. �
 흐름 요약:
   X = 전일 마지막 거래 가격(시간외 포함, 상한가), Z = 당일 시가
   상한가 도달 청산은 X가 아니라 실제 상한가(limit_up, 공식 기준가 기준)로 판단
-  - 진입필터: Z >= X*(1+w) → SKIP, X < 1000 → SKIP, 하락시가 & !allow_lower_open → SKIP
+  - 진입필터: 단일가 매매 종목(단기과열·관리종목 등) → SKIP, Z >= X*(1+w) → SKIP, X < 1000 → SKIP,
+    하락시가 & !allow_lower_open → SKIP
   - 시나리오: SC1 [X,X*(1+p)) / SC2 [X*(1+p),X*(1+p1)) / SC3 [X*(1+p1),∞)
   - 분할매수: SC1/2 = 2분할, SC3 = 3분할. 2차 이후는 목표가 IOC 지정가 — 목표가보다
     비싸게 사지 않고, 실제로 다 체결돼야 그 차수가 끝난다(못 사면 다시 내려올 때 재주문).
@@ -124,6 +125,9 @@ class UlcEngine:
     # 당일 실제 상한가(공식 기준가 × 1.3, 호가 단위 절사). '상한가 도달' 청산 기준.
     # 0이면 모름 → X*1.295로 근사한다(시간외 상한가 종목에서는 발동하지 않을 수 있다).
     limit_up: float = 0.0
+    # 단일가 매매 사유(단기과열종목·관리종목 등 — 정규장에도 30분마다 한 번 체결). 있으면 진입하지 않는다:
+    # 분할 매수·손절이 IOC·즉시 체결을 전제로 해 단일가에서는 거부되거나 30분 늦게 체결된다.
+    single_price: str = ""
 
     phase: Phase = Phase.INIT
     scenario: int = 0
@@ -183,6 +187,10 @@ class UlcEngine:
         c = self.config
         x, z = self.x, self.z
 
+        if self.single_price:
+            self.phase = Phase.SKIPPED
+            self._emit(f"SKIP: 단일가 매매 종목({self.single_price}) — 30분마다 한 번 체결")
+            return
         if x < 1_000:
             self.phase = Phase.SKIPPED
             self._emit(f"SKIP: 저가주 X={x:,.0f} < 1,000")

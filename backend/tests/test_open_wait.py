@@ -103,6 +103,7 @@ def test_setup_timeout_covers_static_vi_extension():
 
 def _auto_stock(hub, clock, provider, monkeypatch):
     monkeypatch.setattr(module.kw, "fetch_prev_close", lambda *a, **k: 30150)
+    monkeypatch.setattr(module.kw, "fetch_stock_info", lambda *a, **k: None)  # 네트워크로 나가지 않게
     stock = hub.add_stock("386380")
     stock.task.cancel()
     hub.data = provider

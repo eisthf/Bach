@@ -75,6 +75,7 @@ class Stock:
     # {"day", "status"(sending/sent/skipped/failed/cancelled), "order_no", "amount", "qty",
     #  "expected", "upper", "scenario", "bought", "spent"}
     auction: Optional[dict] = None
+    status_logged: str = ""  # 매매 방식(감리구분)을 로그에 남긴 날 — 하루 한 번만
 
 
 def _engine_signature(eng) -> tuple:
@@ -1130,6 +1131,13 @@ class Hub:
                 now = now_kst()
                 open_at = now.replace(hour=9, minute=0, second=0, microsecond=0)
                 near = now.weekday() < 5 and open_at - timedelta(minutes=3) <= now < open_at
+                if (now.weekday() < 5 and open_at - timedelta(minutes=15) <= now < open_at - timedelta(minutes=3)
+                        and self.clock.phase == MarketPhase.PRE_OPEN):
+                    # 08:45~08:57: 감시 종목의 오늘 매매 방식(단기과열 등)을 미리 받아 둔다(날짜별 캐시) —
+                    # 08:59:40 단일가 1차·개장 셋업이 REST 를 더 기다리지 않게.
+                    for stock in list(self.stocks.values()):
+                        if stock.machine.state == TradeState.MONITOR:
+                            await self._single_price(stock)
                 if near and self.clock.phase == MarketPhase.PRE_OPEN:
                     today = now.date().isoformat()
                     for stock in list(self.stocks.values()):
@@ -1162,6 +1170,9 @@ class Hub:
             self._log(f"[{code}] 시가 단일가 1차 안 냄 — {why}. 개장 뒤 1차 방식으로",
                       event="auction_skip", code=code, reason=why, quote_raw=(quote or {}).get("raw"))
 
+        single = await self._single_price(stock)
+        if single:
+            return give_up("skipped", f"단일가 매매 종목({single})")
         try:
             x = await asyncio.to_thread(self.data.prev_close, code)
             quote = await asyncio.to_thread(self.data.auction_quote, code)
@@ -1259,6 +1270,27 @@ class Hub:
                       error_type=type(exc).__name__)
             return None
 
+    async def _single_price(self, stock: Stock) -> str:
+        """오늘 단일가 매매(30분마다 체결) 종목이면 사유, 아니면 "". 조회 실패는 연속 매매로 본다(로그만)."""
+        fetch = getattr(self.data, "trading_status", None)
+        if fetch is None:
+            return ""
+        try:
+            info = await asyncio.to_thread(fetch, stock.code)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"[{stock.code}] 매매 방식(감리구분) 조회 실패({type(exc).__name__}) — 연속 매매로 보고 진행",
+                      event="trading_status_error", code=stock.code, error_type=type(exc).__name__)
+            return ""
+        if not info:
+            return ""
+        if (stock.status_logged or "") != now_kst().date().isoformat():
+            stock.status_logged = now_kst().date().isoformat()
+            self._log(f"[{stock.code}] 매매 방식: 감리구분 {info.get('audit') or '-'}, 투자유의 {info.get('warning') or '-'}"
+                      + (f" → 단일가 매매({info['single_price']})" if info.get("single_price") else ""),
+                      event="trading_status", code=stock.code, audit=info.get("audit"),
+                      warning=info.get("warning"), single_price=info.get("single_price") or "")
+        return str(info.get("single_price") or "")
+
     async def _start_auto(self, stock: Stock) -> bool:
         """전일 종가 REST와 검증된 시가 캐시가 모두 준비되면 엔진을 만든다.
 
@@ -1282,6 +1314,7 @@ class Hub:
         # 상한가는 X가 아니라 공식 기준가로 정해진다. 제공자가 당일 캐시하므로
         # 첫 시도(대개 시가 대기 중)에만 REST가 나간다. 실패해도 셋업은 막지 않는다.
         limits = await self._price_limits(stock)
+        single = await self._single_price(stock)
         z = await query("day_open", self.data.day_open, stock.code)
         self._log(f"[{stock.code}] 셋업 기준가 조회: X={x}, Z={z}",
                   event="auto_setup_prices", code=stock.code, stage="primary", x=x, z=z)
@@ -1300,6 +1333,7 @@ class Hub:
             log=self._log,
             position_fn=self._position_fn(stock),
             limit_up=float(limits["upper"]) if limits else 0.0,
+            single_price=single,
         )
         if limits and abs(limits["base"] - float(x)) >= 1:
             # 시간외(KRX·NXT)에서 가격이 움직여 마지막 거래가(X) ≠ 공식 기준가.

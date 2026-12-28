@@ -154,6 +154,7 @@ class KiwoomDataProvider(DataProvider):
         self._prev_close: Dict[str, float] = {}  # 전일 종가(X) 캐시
         self._prev_close_day: Dict[str, str] = {}
         self._limits: Dict[str, tuple] = {}      # 당일 가격제한 캐시: code -> (날짜, dict)
+        self._status: Dict[str, tuple] = {}      # 당일 매매 방식(감리구분) 캐시: code -> (날짜, dict)
         self._name: Dict[str, str] = {}          # 종목명 캐시
         self._etp: set = set()                   # ETF·ETN 코드(거래대금 양봉 필터용)
         self._etp_day = ""
@@ -436,6 +437,17 @@ class KiwoomDataProvider(DataProvider):
         if limits:
             self._limits[code] = (today, limits)
         return limits
+
+    def trading_status(self, code: str) -> Optional[dict]:
+        """당일 감리구분·단일가 매매 여부(ka10100). 지정은 하루 단위라 날짜별로 캐시(실패는 캐시 안 함)."""
+        today = _today()
+        cached = self._status.get(code)
+        if cached and cached[0] == today:
+            return cached[1]
+        info = self._call(kw.fetch_stock_info, code, mock=self._mock)
+        if info is not None:
+            self._status[code] = (today, info)
+        return info
 
     def auction_quote(self, code: str) -> Optional[dict]:
         return self._call(kw.fetch_auction_quote, code, mock=self._mock)
